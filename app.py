@@ -1,5 +1,6 @@
 """Handsfriend manual chat helper with optional timed opening messages."""
 import json
+import re
 import ctypes
 from ctypes import wintypes
 import os
@@ -24,6 +25,10 @@ DEFAULTS = {
     'reconnect_delay': 2,
     'auto_greeting': True,
     'stop_on_reply': True,
+    'filter_enabled': False,
+    'allowed_ages': ['19세 이하', '20~24세', '25~34세', '35~44세', '45세 이상'],
+    'allowed_genders': ['남성', '여성'],
+    'private_policy': 'skip',
     'messages': [
         {'text': '안녕하세요', 'delay': 3},
         {'text': '몇 살이신가요?', 'delay': 3},
@@ -78,7 +83,7 @@ def get_config():
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title('Handsfriend 연결 도우미 v0.9.2')
+        self.root.title('Handsfriend 연결 도우미 v0.9.3')
         self.root.geometry('760x790')
         self.root.resizable(True, True)
         self.root.minsize(680, 250)
@@ -93,6 +98,11 @@ class App:
         self.reconnect = tk.StringVar(value=str(config.get('reconnect_delay', 2)))
         self.greeting = tk.BooleanVar(value=bool(config.get('auto_greeting', True)))
         self.stop_on_reply = tk.BooleanVar(value=bool(config.get('stop_on_reply', True)))
+        self.filter_enabled = tk.BooleanVar(value=bool(config.get('filter_enabled', False)))
+        self.age_options = ['19세 이하', '20~24세', '25~34세', '35~44세', '45세 이상']
+        self.age_vars = {a: tk.BooleanVar(value=a in config.get('allowed_ages', self.age_options)) for a in self.age_options}
+        self.gender_vars = {g: tk.BooleanVar(value=g in config.get('allowed_genders', ['남성', '여성'])) for g in ('남성', '여성')}
+        self.private_policy = tk.StringVar(value=config.get('private_policy', 'skip'))
         self.rows = []
         self.presets = [tk.StringVar(value=x) for x in load_presets()]
         self.hotkey_ids = []
@@ -119,6 +129,24 @@ class App:
         ttk.Checkbutton(settings, text='연결 후 시작 인사 자동 전송', variable=self.greeting).pack(anchor='w', pady=2)
         ttk.Checkbutton(settings, text='상대방이 답장하면 남은 인사 중단', variable=self.stop_on_reply).pack(anchor='w', pady=2)
         ttk.Label(settings, text='각 지연시간은 직전 메시지 전송 후 기준 (첫 줄은 연결 후 기준)', foreground='gray').pack(anchor='w', pady=(4, 0))
+
+        filters = self.collapsible_section(root, '자동 매칭 필터 · 나이 / 성별 / 비공개')
+        ttk.Checkbutton(filters, text='자동 매칭 필터 사용', variable=self.filter_enabled).pack(anchor='w')
+        ttk.Label(filters, text='허용 연령대 (복수 선택)').pack(anchor='w', pady=(7, 2))
+        age_frame = ttk.Frame(filters)
+        age_frame.pack(fill='x')
+        for i, (age, var) in enumerate(self.age_vars.items()):
+            ttk.Checkbutton(age_frame, text=age, variable=var).grid(row=i // 3, column=i % 3, sticky='w', padx=5)
+        ttk.Label(filters, text='허용 성별 (복수 선택)').pack(anchor='w', pady=(7, 2))
+        gender_frame = ttk.Frame(filters)
+        gender_frame.pack(fill='x')
+        for gender, var in self.gender_vars.items():
+            ttk.Checkbutton(gender_frame, text=gender, variable=var).pack(side='left', padx=5)
+        ttk.Label(filters, text='상대 프로필 비공개').pack(anchor='w', pady=(7, 2))
+        ttk.Radiobutton(filters, text='자동 스킵', variable=self.private_policy, value='skip').pack(anchor='w')
+        ttk.Radiobutton(filters, text='대화 허용', variable=self.private_policy, value='allow').pack(anchor='w')
+        ttk.Label(filters, text='프로필 확인 2초 후 판정 · 확인 오류 시 자동 종료하지 않음', foreground='gray').pack(anchor='w')
+        ttk.Button(filters, text='필터 설정 저장 / 적용', command=self.save_settings).pack(anchor='e', pady=(5, 0))
 
         holder = self.collapsible_section(root, '시작 메시지 (순서대로 전송)', expandable=True)
         self.msg_frame = ttk.Frame(holder)
@@ -279,7 +307,11 @@ class App:
             if self.greeting.get() and not messages:
                 raise ValueError()
             return {'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
-                    'stop_on_reply': self.stop_on_reply.get(), 'messages': messages}
+                    'stop_on_reply': self.stop_on_reply.get(), 'messages': messages,
+                    'filter_enabled': self.filter_enabled.get(),
+                    'allowed_ages': [a for a, v in self.age_vars.items() if v.get()],
+                    'allowed_genders': [g for g, v in self.gender_vars.items() if v.get()],
+                    'private_policy': self.private_policy.get()}
         except (ValueError, tk.TclError):
             messagebox.showerror('설정 오류', '대기시간은 0~300초 숫자로 입력하고, 자동 인사 사용 시 메시지를 1개 이상 입력하세요.')
             return None
@@ -368,6 +400,9 @@ class App:
         pending = None  # {'text', 'due', 'kind', 'session'}
         session = 0
         first_due = None
+        filter_decision = None
+        filter_deadline = None
+        active_filter = {}
         try:
             with sync_playwright() as p:
                 try:
@@ -530,18 +565,49 @@ class App:
                                         connected_since = now
                                         next_msg = 0
                                         greeting_cancelled = False
+                                        active_filter = dict(cfg)
+                                        filter_decision = None if active_filter.get('filter_enabled') else 'allow'
+                                        filter_deadline = now + 2.0
                                         active_sequence = list(cfg.get('messages', [])) if cfg.get('auto_greeting') else []
                                         active_stop_on_reply = bool(cfg.get('stop_on_reply'))
                                         next_due = now + float(active_sequence[0]['delay']) if active_sequence else None
                                         # Detect incoming chat messages conservatively; site DOM may vary.
                                         seen_inbound = self.inbound_count(page)
-                                    if active_stop_on_reply and self.inbound_count(page) > seen_inbound:
+                                    if filter_decision is None:
+                                        profile = self.read_partner_profile(page)
+                                        if profile['state'] == 'public':
+                                            age, gender = profile['age'], profile['gender']
+                                            if age not in active_filter.get('allowed_ages', []) or gender not in active_filter.get('allowed_genders', []):
+                                                filter_decision = 'skip'
+                                            else:
+                                                filter_decision = 'allow'
+                                        elif profile['state'] == 'private' and now >= filter_deadline:
+                                            filter_decision = 'skip' if active_filter.get('private_policy') == 'skip' else 'allow'
+                                        elif profile['state'] == 'error':
+                                            filter_decision = 'error'
+                                        elif now >= filter_deadline:
+                                            filter_decision = 'skip' if active_filter.get('private_policy') == 'skip' else 'allow'
+                                        if filter_decision == 'skip':
+                                            greeting_cancelled = True
+                                            next_due = None
+                                            if self.end_chat_if_safe(page):
+                                                status = '필터 불일치 / 비공개 · 대화 종료 후 재매칭'
+                                            else:
+                                                filter_decision = 'error'
+                                                status = '필터 스킵 실패 · 직접 확인 필요'
+                                        elif filter_decision == 'error':
+                                            greeting_cancelled = True
+                                            next_due = None
+                                            status = '프로필 확인 오류 · 자동 인사 및 종료 중단'
+                                        elif filter_decision is None:
+                                            status = '상대 프로필 확인 중'
+                                    if filter_decision == 'allow' and active_stop_on_reply and self.inbound_count(page) > seen_inbound:
                                         greeting_cancelled = True
                                         next_due = None
                                         if pending and pending['kind'] == 'greeting':
                                             self.clear_owned_input(page, pending['text'])
                                             pending = None
-                                    if not greeting_cancelled and pending is None and next_due is not None and now >= next_due:
+                                    if filter_decision == 'allow' and not greeting_cancelled and pending is None and next_due is not None and now >= next_due:
                                         if next_msg < len(active_sequence):
                                             sent_text = active_sequence[next_msg]['text']
                                             if self.fill_message(page, sent_text):
@@ -556,7 +622,7 @@ class App:
                                         else:
                                             next_due = None
                                             status = '시작 인사 완료 · 직접 대화 중'
-                                    else:
+                                    elif filter_decision == 'allow':
                                         status = '상대와 연결됨 · 전송 대기 중' if pending else '상대와 연결됨 · 직접 대화 중'
                                 elif visible(find):
                                     if phase != 'finding' and now - last_click >= 3:
@@ -597,6 +663,40 @@ class App:
                 except Exception:
                     pass
             self.ui(ready=False, auto=False, launching=False)
+
+    @staticmethod
+    def read_partner_profile(page):
+        """Only inspect visible partner-profile text, never infer from own profile."""
+        try:
+            loc = page.get_by_text(re.compile(r'상대\\s*프로필'), exact=False)
+            texts = [loc.nth(i).inner_text(timeout=500) for i in range(min(loc.count(), 5))
+                     if loc.nth(i).is_visible()]
+            if not texts:
+                return {'state': 'private'}
+            combined = ' '.join(texts)
+            ages = ['19세 이하', '20~24세', '25~34세', '35~44세', '45세 이상']
+            age = next((a for a in ages if a.replace(' ', '') in combined.replace(' ', '')), None)
+            gender = next((g for g in ('남성', '여성') if g in combined), None)
+            if age and gender:
+                return {'state': 'public', 'age': age, 'gender': gender}
+            return {'state': 'error'}
+        except Exception:
+            return {'state': 'error'}
+
+    @staticmethod
+    def end_chat_if_safe(page):
+        """Never click a send button, and never discard a manually typed message."""
+        try:
+            return bool(page.evaluate("""() => {
+                const input = document.querySelector('#chat_field');
+                const button = document.querySelector('#send_btn');
+                if (!input || !button || input.value.trim()) return false;
+                if (button.disabled || button.textContent.trim() !== '종료') return false;
+                button.click();
+                return true;
+            }"""))
+        except Exception:
+            return False
 
     @staticmethod
     def inbound_count(page):
