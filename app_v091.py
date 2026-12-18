@@ -36,10 +36,10 @@ def load_presets():
     try:
         data = json.loads(PRESETS_FILE.read_text(encoding='utf-8'))
         if isinstance(data, list):
-            return [str(x)[:60] for x in data[:6]]
+            return ([str(x)[:60] for x in data[:12]] + [''] * 12)[:12]
     except (OSError, ValueError, TypeError):
         pass
-    return ['안녕하세요 ㅎㅎ', '뭐하고 계세요?', '반가워요~', '오늘 하루 어땠어요?', '', '']
+    return ['안녕하세요 ㅎㅎ', '뭐하고 계세요?', '반가워요~', '오늘 하루 어땠어요?'] + [''] * 8
 
 
 def typing_delay(text):
@@ -78,10 +78,10 @@ def get_config():
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title('Handsfriend 연결 도우미 v0.9.1')
-        self.root.geometry('620x790')
+        self.root.title('Handsfriend 연결 도우미 v0.9.2')
+        self.root.geometry('760x790')
         self.root.resizable(True, True)
-        self.root.minsize(510, 250)
+        self.root.minsize(680, 250)
         self.commands = queue.Queue()
         self.thread = None
         self.closed = False
@@ -132,15 +132,21 @@ class App:
                 self.add_row(str(m.get('text', '')), m.get('delay', 3))
         if not self.rows:
             self.add_row('', 3)
-        quick = self.collapsible_section(root, '빠른 답장 · 예약 전송 (Ctrl+Alt+1~6)')
+        quick = self.collapsible_section(root, '빠른 답장 12개 · F1~F12 예약 전송')
+        # Two columns of six presets keep the expanded panel compact.
+        columns = ttk.Frame(quick)
+        columns.pack(fill='x')
+        columns.columnconfigure(0, weight=1)
+        columns.columnconfigure(1, weight=1)
         for i, var in enumerate(self.presets):
-            line = ttk.Frame(quick)
-            line.pack(fill='x', pady=2)
-            ttk.Label(line, text=f'{i+1}.', width=3).pack(side='left')
-            ttk.Entry(line, textvariable=var).pack(side='left', fill='x', expand=True, padx=4)
-            ttk.Button(line, text='예약 전송', command=lambda idx=i: self.queue_preset(idx)).pack(side='left')
+            line = ttk.Frame(columns)
+            line.grid(row=i % 6, column=i // 6, sticky='ew', padx=(0, 6), pady=2)
+            ttk.Label(line, text=f'F{i+1}', width=4).pack(side='left')
+            ttk.Entry(line, textvariable=var, width=13).pack(side='left', fill='x', expand=True, padx=2)
+            ttk.Button(line, text='전송', width=5, command=lambda idx=i: self.queue_preset(idx)).pack(side='left')
         ttk.Button(quick, text='빠른 답장 저장', command=self.save_presets).pack(anchor='e', pady=(6, 0))
-        ttk.Label(quick, text='빠른 답장과 START 인사 모두 입력 후 글자 수에 따라 1~10초 뒤 자동 전송', foreground='gray').pack(anchor='w')
+        ttk.Label(quick, text='입력 즉시 표시 → 글자 수에 따른 대기 → 자동 전송 (1~10초)', foreground='gray').pack(anchor='w')
+        ttk.Label(quick, text='F1~F12는 다른 프로그램/게임의 단축키와 충돌할 수 있습니다.', foreground='gray').pack(anchor='w')
         self.install_hotkeys()
         ttk.Label(root, text='프로필·CAPTCHA는 직접 완료하세요. 실제 대화와 종료는 직접 진행합니다.\n사이트 이용규칙을 확인하고 과도한 반복 전송은 피하세요.', foreground='gray', justify='center').pack(pady=(0, 12))
         root.protocol('WM_DELETE_WINDOW', self.close)
@@ -180,7 +186,7 @@ class App:
         required = max(250, self.root.winfo_reqheight())
         screen_limit = max(300, self.root.winfo_screenheight() - 100)
         height = min(required, screen_limit)
-        self.root.geometry(f'{max(620, self.root.winfo_width())}x{height}')
+        self.root.geometry(f'{max(760, self.root.winfo_width())}x{height}')
 
     def save_presets(self):
         texts = [v.get().strip() for v in self.presets]
@@ -208,14 +214,16 @@ class App:
         self.status.set(f'빠른 답장 {idx+1}번 요청 · 입력창 확인 중')
 
     def install_hotkeys(self):
-        # Windows global Ctrl+Alt+1..6; no external dependency or admin privileges.
+        # Windows global F1..F12; games may reserve these keys.
         if os.name != 'nt':
             return
         user32 = ctypes.windll.user32
-        for i in range(6):
+        for i in range(12):
             ident = 0xA100 + i
-            if user32.RegisterHotKey(None, ident, 0x0002 | 0x0001, 0x31 + i):
+            if user32.RegisterHotKey(None, ident, 0, 0x70 + i):
                 self.hotkey_ids.append(ident)
+        if len(self.hotkey_ids) != 12:
+            self.status.set(f'F키 단축키 {len(self.hotkey_ids)}/12개 등록됨 · 게임 단축키 충돌 가능')
         self.poll_hotkeys()
 
     def poll_hotkeys(self):
@@ -226,7 +234,7 @@ class App:
             user32 = ctypes.windll.user32
             while user32.PeekMessageW(ctypes.byref(msg), None, 0x0312, 0x0312, 0x0001):
                 idx = msg.wParam - 0xA100
-                if 0 <= idx < 6:
+                if 0 <= idx < 12:
                     self.queue_preset(idx)
         self.root.after(80, self.poll_hotkeys)
 
