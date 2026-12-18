@@ -371,7 +371,9 @@ class App:
                                     next_due = None
                                     greeting_cancelled = True
                                     if self.fill_message(page, text):
-                                        self.ui('빠른 답장 입력 완료 · 전송은 직접 눌러주세요')
+                                        pending = {'text': text, 'due': time.monotonic() + typing_delay(text),
+                                                   'kind': 'preset', 'session': session}
+                                        self.ui(f'빠른 답장 입력 완료 · {typing_delay(text):.1f}초 후 자동 전송')
                                     else:
                                         self.ui('입력창이 비어 있고 대화 중일 때만 빠른 답장을 예약할 수 있습니다.')
                                 else:
