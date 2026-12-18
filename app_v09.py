@@ -422,6 +422,9 @@ class App:
                                         next_due = None
                                     self.ui('예약 전송 취소됨 · 입력창 상태 확인 실패')
                                 pending = None
+                        if not auto:
+                            time.sleep(0.3)
+                            continue
                         setup = page.get_by_role('button', name='설정하고 시작하기', exact=True)
                         if visible(setup):
                             status = '프로필·CAPTCHA를 직접 완료해 주세요'
