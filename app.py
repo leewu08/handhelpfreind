@@ -37,14 +37,93 @@ DEFAULTS = {
 }
 
 
-def load_presets():
+HOTKEY_OPTIONS = ['없음'] + [
+    prefix + f'F{i}' for prefix in ('', 'Ctrl+', 'Alt+', 'Shift+', 'Ctrl+Shift+', 'Ctrl+Alt+')
+    for i in range(1, 13)
+]
+
+
+def parse_hotkey(value):
+    if value not in HOTKEY_OPTIONS or value == '없음':
+        return None
+    parts = value.split('+')
+    flags = {'Alt': 0x0001, 'Ctrl': 0x0002, 'Shift': 0x0004}
+    return (0x4000 | sum(flags[x] for x in parts[:-1]), 0x6F + int(parts[-1][1:]))
+
+
+def load_presets(path=None):
+    path = PRESETS_FILE if path is None else path
     try:
-        data = json.loads(PRESETS_FILE.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if isinstance(data, dict) and isinstance(data.get('replies'), list):
+            rows = []
+            for item in data['replies']:
+                if not isinstance(item, dict):
+                    continue
+                key = item.get('hotkey', '없음')
+                rows.append({'text': str(item.get('text', '')),
+                             'hotkey': key if key in HOTKEY_OPTIONS else '없음'})
+            return bool(data.get('enabled', True)), rows
         if isinstance(data, list):
-            return ([str(x)[:60] for x in data[:12]] + [''] * 12)[:12]
+            return True, [{'text': str(x), 'hotkey': f'F{i+1}' if i < 12 else '없음'}
+                          for i, x in enumerate(data)]
     except (OSError, ValueError, TypeError):
         pass
-    return ['안녕하세요 ㅎㅎ', '뭐하고 계세요?', '반가워요~', '오늘 하루 어땠어요?'] + [''] * 8
+    texts = ['안녕하세요 ㅎㅎ', '뭐하고 계세요?', '반가워요~', '오늘 하루 어땠어요?'] + [''] * 8
+    return True, [{'text': text, 'hotkey': f'F{i+1}'} for i, text in enumerate(texts)]
+
+
+class HotkeyWorker(threading.Thread):
+    """Own Win32 hotkeys on a dedicated thread, outside Tk's message pump."""
+    def __init__(self, events):
+        super().__init__(daemon=True)
+        self.events = events
+        self.requests = queue.Queue()
+
+    def run(self):
+        user32 = ctypes.WinDLL('user32', use_last_error=True)
+        user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+        user32.RegisterHotKey.restype = wintypes.BOOL
+        user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.UnregisterHotKey.restype = wintypes.BOOL
+        user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND,
+                                        wintypes.UINT, wintypes.UINT, wintypes.UINT]
+        user32.PeekMessageW.restype = wintypes.BOOL
+        msg = wintypes.MSG()
+        registered = {}
+        generation = 0
+        try:
+            while True:
+                try:
+                    command = self.requests.get(timeout=0.025)
+                except queue.Empty:
+                    command = None
+                if command == 'close':
+                    break
+                if command is not None:
+                    generation, entries = command
+                    for ident in registered:
+                        user32.UnregisterHotKey(None, ident)
+                    registered.clear()
+                    # Discard messages belonging to the old assignments.
+                    while user32.PeekMessageW(ctypes.byref(msg), None, 0x0312, 0x0312, 1):
+                        pass
+                    errors = {}
+                    for idx, key in entries:
+                        modifiers, vk = parse_hotkey(key)
+                        ident = idx + 1
+                        if user32.RegisterHotKey(None, ident, modifiers, vk):
+                            registered[ident] = idx
+                        else:
+                            errors[idx] = ctypes.get_last_error()
+                    self.events.put(('registered', generation, list(registered.values()), errors))
+                while user32.PeekMessageW(ctypes.byref(msg), None, 0x0312, 0x0312, 1):
+                    idx = registered.get(int(msg.wParam))
+                    if idx is not None:
+                        self.events.put(('pressed', generation, idx))
+        finally:
+            for ident in registered:
+                user32.UnregisterHotKey(None, ident)
 
 
 def typing_delay(text):
@@ -83,7 +162,7 @@ def get_config():
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title('Handsfriend 연결 도우미 v0.9.3')
+        self.root.title('Handsfriend 연결 도우미 v0.9.4')
         self.root.geometry('760x790')
         self.root.resizable(True, True)
         self.root.minsize(680, 250)
@@ -104,8 +183,14 @@ class App:
         self.gender_vars = {g: tk.BooleanVar(value=g in config.get('allowed_genders', ['남성', '여성'])) for g in ('남성', '여성')}
         self.private_policy = tk.StringVar(value=config.get('private_policy', 'skip'))
         self.rows = []
-        self.presets = [tk.StringVar(value=x) for x in load_presets()]
-        self.hotkey_ids = []
+        enabled, saved_replies = load_presets()
+        self.hotkeys_enabled = tk.BooleanVar(value=enabled)
+        self.preset_rows = []
+        self.applied_replies = []
+        self.hotkey_events = queue.Queue()
+        self.hotkey_generation = 0
+        self.hotkey_worker = None
+        self.hotkey_status = tk.StringVar(value='핫키 준비 중')
 
         top = ttk.Frame(root, padding=12)
         top.pack(fill='x')
@@ -160,22 +245,40 @@ class App:
                 self.add_row(str(m.get('text', '')), m.get('delay', 3))
         if not self.rows:
             self.add_row('', 3)
-        quick = self.collapsible_section(root, '빠른 답장 12개 · F1~F12 예약 전송')
-        # Two columns of six presets keep the expanded panel compact.
-        columns = ttk.Frame(quick)
-        columns.pack(fill='x')
-        columns.columnconfigure(0, weight=1)
-        columns.columnconfigure(1, weight=1)
-        for i, var in enumerate(self.presets):
-            line = ttk.Frame(columns)
-            line.grid(row=i % 6, column=i // 6, sticky='ew', padx=(0, 6), pady=2)
-            ttk.Label(line, text=f'F{i+1}', width=4).pack(side='left')
-            ttk.Entry(line, textvariable=var, width=13).pack(side='left', fill='x', expand=True, padx=2)
-            ttk.Button(line, text='전송', width=5, command=lambda idx=i: self.queue_preset(idx)).pack(side='left')
-        ttk.Button(quick, text='빠른 답장 저장', command=self.save_presets).pack(anchor='e', pady=(6, 0))
-        ttk.Label(quick, text='입력 즉시 표시 → 글자 수에 따른 대기 → 자동 전송 (1~10초)', foreground='gray').pack(anchor='w')
-        ttk.Label(quick, text='F1~F12는 다른 프로그램/게임의 단축키와 충돌할 수 있습니다.', foreground='gray').pack(anchor='w')
-        self.install_hotkeys()
+        quick = self.collapsible_section(root, '빠른 답장 · 문구 / 단축키 설정')
+        header = ttk.Frame(quick)
+        header.pack(fill='x')
+        ttk.Checkbutton(header, text='전역 핫키 사용', variable=self.hotkeys_enabled,
+                        command=self.toggle_hotkeys).pack(side='left')
+        ttk.Label(header, textvariable=self.hotkey_status).pack(side='right')
+        viewport = ttk.Frame(quick)
+        viewport.pack(fill='x', pady=5)
+        self.reply_canvas = tk.Canvas(viewport, height=190, highlightthickness=0)
+        scroll = ttk.Scrollbar(viewport, orient='vertical', command=self.reply_canvas.yview)
+        scroll.pack(side='right', fill='y')
+        self.reply_canvas.pack(side='left', fill='both', expand=True)
+        self.reply_canvas.configure(yscrollcommand=scroll.set)
+        self.reply_frame = ttk.Frame(self.reply_canvas)
+        self.reply_window = self.reply_canvas.create_window((0, 0), window=self.reply_frame, anchor='nw')
+        self.reply_frame.bind('<Configure>', lambda e: self.reply_canvas.configure(
+            scrollregion=self.reply_canvas.bbox('all')))
+        self.reply_canvas.bind('<Configure>', lambda e: self.reply_canvas.itemconfigure(
+            self.reply_window, width=e.width))
+        for item in saved_replies:
+            self.add_preset(item['text'], item['hotkey'])
+        actions = ttk.Frame(quick)
+        actions.pack(fill='x')
+        ttk.Button(actions, text='+ 답장 추가', command=self.add_preset).pack(side='left')
+        ttk.Button(actions, text='저장 / 핫키 적용', command=self.save_presets).pack(side='right')
+        ttk.Label(quick, text='문구는 60자 이내 · 핫키 없음 선택 가능 · 변경 후 저장 / 적용',
+                  foreground='gray').pack(anchor='w')
+        ttk.Label(quick, text='전역 핫키는 다른 앱에서도 작동합니다. 필요 없으면 꺼주세요.',
+                  foreground='gray').pack(anchor='w')
+        if os.name == 'nt':
+            self.hotkey_worker = HotkeyWorker(self.hotkey_events)
+            self.hotkey_worker.start()
+        self.apply_hotkeys(saved_replies)
+        self.poll_hotkeys()
         ttk.Label(root, text='프로필·CAPTCHA는 직접 완료하세요. 실제 대화와 종료는 직접 진행합니다.\n사이트 이용규칙을 확인하고 과도한 반복 전송은 피하세요.', foreground='gray', justify='center').pack(pady=(0, 12))
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.after_idle(self.fit_window_height)
@@ -216,55 +319,132 @@ class App:
         height = min(required, screen_limit)
         self.root.geometry(f'{max(760, self.root.winfo_width())}x{height}')
 
-    def save_presets(self):
-        texts = [v.get().strip() for v in self.presets]
-        if any(len(x) > 60 for x in texts):
-            messagebox.showerror('길이 초과', '사이트 제한에 따라 문구는 60자 이하여야 합니다.')
-            return False
-        try:
-            BASE.mkdir(parents=True, exist_ok=True)
-            PRESETS_FILE.write_text(json.dumps(texts, ensure_ascii=False, indent=2), encoding='utf-8')
-            self.status.set('빠른 답장 저장 완료')
-            return True
-        except OSError as exc:
-            messagebox.showerror('저장 오류', str(exc))
-            return False
+    def add_preset(self, text='', hotkey='없음'):
+        frame = ttk.Frame(self.reply_frame)
+        frame.pack(fill='x', pady=2)
+        row = {'frame': frame, 'text': tk.StringVar(value=text),
+               'hotkey': tk.StringVar(value=hotkey), 'state': tk.StringVar(value='미적용')}
+        row['number'] = ttk.Label(frame, width=4)
+        row['number'].pack(side='left')
+        ttk.Entry(frame, textvariable=row['text']).pack(side='left', fill='x', expand=True, padx=3)
+        ttk.Combobox(frame, textvariable=row['hotkey'], values=HOTKEY_OPTIONS, width=16,
+                     state='readonly').pack(side='left', padx=3)
+        ttk.Label(frame, textvariable=row['state'], width=11).pack(side='left')
+        ttk.Button(frame, text='전송', width=5,
+                   command=lambda: self.send_preset_text(row['text'].get())).pack(side='left', padx=2)
+        ttk.Button(frame, text='삭제', width=5,
+                   command=lambda: self.remove_preset(row)).pack(side='left', padx=2)
+        self.preset_rows.append(row)
+        self.renumber_presets()
 
-    def queue_preset(self, idx):
+    def renumber_presets(self):
+        for idx, row in enumerate(self.preset_rows, 1):
+            row['number'].configure(text=str(idx))
+
+    def remove_preset(self, row):
+        self.preset_rows.remove(row)
+        row['frame'].destroy()
+        self.renumber_presets()
+        # Old assignments must not target a deleted or shifted row.
+        self.hotkey_generation += 1
+        self.applied_replies = []
+        if self.hotkey_worker:
+            self.hotkey_worker.requests.put((self.hotkey_generation, []))
+        self.hotkey_status.set('변경됨 · 저장 / 적용 필요')
+        for item in self.preset_rows:
+            item['state'].set('미적용')
+
+    def preset_snapshot(self):
+        replies = []
+        used = set()
+        for idx, row in enumerate(self.preset_rows, 1):
+            text = row['text'].get().strip()
+            key = row['hotkey'].get()
+            if len(text) > 60:
+                raise ValueError(f'{idx}번 문구는 60자 이하여야 합니다.')
+            if key not in HOTKEY_OPTIONS:
+                raise ValueError(f'{idx}번 핫키를 확인하세요.')
+            if text and key != '없음':
+                if key in used:
+                    raise ValueError(f'중복 핫키: {key}')
+                used.add(key)
+            replies.append({'text': text, 'hotkey': key})
+        return replies
+
+    def save_presets(self):
+        try:
+            replies = self.preset_snapshot()
+            BASE.mkdir(parents=True, exist_ok=True)
+            tmp = PRESETS_FILE.with_suffix('.tmp')
+            tmp.write_text(json.dumps({'enabled': self.hotkeys_enabled.get(), 'replies': replies},
+                                      ensure_ascii=False, indent=2), encoding='utf-8')
+            tmp.replace(PRESETS_FILE)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('빠른 답장 설정 오류', str(exc))
+            return False
+        self.apply_hotkeys(replies)
+        self.status.set('빠른 답장 저장 완료')
+        return True
+
+    def toggle_hotkeys(self):
+        if self.hotkeys_enabled.get():
+            if not self.save_presets():
+                self.hotkeys_enabled.set(False)
+                self.apply_hotkeys([])
+        else:
+            # Disable immediately, even with invalid unsaved edits.
+            self.apply_hotkeys([])
+            self.save_presets()
+
+    def apply_hotkeys(self, replies):
+        self.hotkey_generation += 1
+        self.applied_replies = [dict(item) for item in replies]
+        entries = [(i, item['hotkey']) for i, item in enumerate(replies)
+                   if item['text'] and item['hotkey'] != '없음' and self.hotkeys_enabled.get()]
+        for row in self.preset_rows:
+            row['state'].set('대기' if self.hotkeys_enabled.get() else '꺼짐')
+        if self.hotkey_worker:
+            self.hotkey_status.set('등록 중' if entries else '등록할 핫키 없음')
+            self.hotkey_worker.requests.put((self.hotkey_generation, entries))
+        else:
+            self.hotkey_status.set('Windows에서만 지원')
+            for row in self.preset_rows:
+                row['state'].set('지원 안 됨')
+
+    def send_preset_text(self, text):
         if not self.ready:
             self.status.set('먼저 Chrome을 연결해 주세요.')
             return
-        text = self.presets[idx].get().strip()
+        text = text.strip()
         if not text or len(text) > 60:
             self.status.set('빠른 답장 문구는 1~60자여야 합니다.')
             return
         self.commands.put(('preset', text))
-        self.status.set(f'빠른 답장 {idx+1}번 요청 · 입력창 확인 중')
-
-    def install_hotkeys(self):
-        # Windows global F1..F12; games may reserve these keys.
-        if os.name != 'nt':
-            return
-        user32 = ctypes.windll.user32
-        for i in range(12):
-            ident = 0xA100 + i
-            if user32.RegisterHotKey(None, ident, 0x4000, 0x70 + i):
-                self.hotkey_ids.append(ident)
-        if len(self.hotkey_ids) != 12:
-            self.status.set(f'F키 단축키 {len(self.hotkey_ids)}/12개 등록됨 · 게임 단축키 충돌 가능')
-        self.poll_hotkeys()
+        self.status.set('빠른 답장 요청 · 입력창 확인 중')
 
     def poll_hotkeys(self):
         if self.closed:
             return
-        if os.name == 'nt':
-            msg = wintypes.MSG()
-            user32 = ctypes.windll.user32
-            while user32.PeekMessageW(ctypes.byref(msg), None, 0x0312, 0x0312, 0x0001):
-                idx = msg.wParam - 0xA100
-                if 0 <= idx < 12:
-                    self.queue_preset(idx)
-        self.root.after(80, self.poll_hotkeys)
+        try:
+            while True:
+                kind, generation, *data = self.hotkey_events.get_nowait()
+                if generation != self.hotkey_generation:
+                    continue
+                if kind == 'pressed':
+                    idx, = data
+                    if self.hotkeys_enabled.get() and idx < len(self.applied_replies):
+                        self.send_preset_text(self.applied_replies[idx]['text'])
+                elif kind == 'registered':
+                    ok, errors = data
+                    wanted = len(ok) + len(errors)
+                    self.hotkey_status.set(f'{len(ok)}/{wanted}개 등록' if self.hotkeys_enabled.get()
+                                           else '핫키 꺼짐')
+                    for idx, row in enumerate(self.preset_rows):
+                        row['state'].set('등록 완료' if idx in ok else
+                                         f'실패({errors[idx]})' if idx in errors else '미등록')
+        except queue.Empty:
+            pass
+        self.root.after(50, self.poll_hotkeys)
 
     def add_row(self, text, delay):
         if len(self.rows) >= 12:
@@ -376,9 +556,9 @@ class App:
 
     def close(self):
         self.closed = True
-        if os.name == 'nt':
-            for ident in self.hotkey_ids:
-                ctypes.windll.user32.UnregisterHotKey(None, ident)
+        if self.hotkey_worker:
+            self.hotkey_worker.requests.put('close')
+            self.hotkey_worker.join(timeout=0.4)
         self.commands.put('quit')
         self.root.destroy()
 
@@ -442,6 +622,9 @@ class App:
                             elif isinstance(cmd, tuple) and cmd[0] == 'preset':
                                 text = cmd[1]
                                 if phase == 'chatting':
+                                    if pending and pending['kind'] == 'preset':
+                                        self.ui('이미 빠른 답장이 예약되어 있습니다. 전송 또는 입력 수정 후 다시 시도하세요.')
+                                        continue
                                     # Cancel an earlier pending automatic greeting; user request takes priority.
                                     if pending and pending['kind'] == 'greeting':
                                         self.clear_owned_input(page, pending['text'])

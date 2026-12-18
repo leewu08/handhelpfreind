@@ -9,3 +9,9 @@ build_v08.bat
 chrome-profile/
 settings*.json
 .env
+
+.venv/
+quick_replies.json
+sounds.json
+package/
+*.zip
