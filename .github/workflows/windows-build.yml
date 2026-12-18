@@ -21,6 +21,27 @@ jobs:
           python -m pip install -r requirements.txt
       - name: Build Windows EXE
         run: python -m PyInstaller --onefile --windowed --clean --noconfirm --name HandsfriendHelper_v0.9.3 app.py
+      - name: Assemble complete package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          Copy-Item app.py,requirements.txt -Destination package
+          Copy-Item dist/HandsfriendHelper_v0.9.3.exe -Destination package
+          @'
+          @echo off
+          cd /d "%~dp0"
+          py -3.13 -m pip install -r requirements.txt
+          if errorlevel 1 exit /b 1
+          py -3.13 -m PyInstaller --onefile --windowed --clean --noconfirm --name HandsfriendHelper_v0.9.3 app.py
+          pause
+          '@ | Set-Content -Path package/build.bat -Encoding ascii
+          Compress-Archive -Path package/* -DestinationPath HandsfriendHelper_v0.9.3_Complete.zip -Force
+      - name: Upload complete package
+        uses: actions/upload-artifact@v4
+        with:
+          name: HandsfriendHelper_v0.9.3_Complete
+          path: HandsfriendHelper_v0.9.3_Complete.zip
+          if-no-files-found: error
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
