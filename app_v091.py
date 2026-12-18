@@ -220,7 +220,7 @@ class App:
         user32 = ctypes.windll.user32
         for i in range(12):
             ident = 0xA100 + i
-            if user32.RegisterHotKey(None, ident, 0, 0x70 + i):
+            if user32.RegisterHotKey(None, ident, 0x4000, 0x70 + i):
                 self.hotkey_ids.append(ident)
         if len(self.hotkey_ids) != 12:
             self.status.set(f'F키 단축키 {len(self.hotkey_ids)}/12개 등록됨 · 게임 단축키 충돌 가능')
