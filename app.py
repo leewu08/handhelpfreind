@@ -21,6 +21,7 @@ BASE = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'HandsfriendHelper'
 PROFILE = BASE / 'chrome-profile'
 CONFIG = BASE / 'settings_v08.json'
 PRESETS_FILE = BASE / 'quick_replies.json'
+SOUNDS_FILE = BASE / 'sounds.json'
 DEFAULTS = {
     'reconnect_delay': 2,
     'auto_greeting': True,
@@ -37,19 +38,11 @@ DEFAULTS = {
 }
 
 
-REPLIES_PER_PAGE = 6
-
-
-def reply_page_bounds(count, page):
-    pages = max(1, (count + REPLIES_PER_PAGE - 1) // REPLIES_PER_PAGE)
-    page = max(0, min(page, pages - 1))
-    return page, pages, page * REPLIES_PER_PAGE, min(count, (page + 1) * REPLIES_PER_PAGE)
-
-
 HOTKEY_OPTIONS = ['없음'] + [
-    prefix + f'F{i}' for prefix in ('', 'Ctrl+', 'Alt+', 'Shift+', 'Ctrl+Shift+', 'Ctrl+Alt+')
-    for i in range(1, 13)
-]
+    prefix + key for prefix in ('', 'Ctrl+', 'Alt+', 'Shift+', 'Ctrl+Shift+', 'Ctrl+Alt+')
+    for key in [*(f'F{i}' for i in range(1, 13)), *(f'Num{i}' for i in range(10))]
+] + [prefix + str(i) for prefix in ('Ctrl+', 'Alt+', 'Ctrl+Shift+', 'Ctrl+Alt+')
+     for i in range(10)]
 
 
 def parse_hotkey(value):
@@ -57,7 +50,68 @@ def parse_hotkey(value):
         return None
     parts = value.split('+')
     flags = {'Alt': 0x0001, 'Ctrl': 0x0002, 'Shift': 0x0004}
-    return (0x4000 | sum(flags[x] for x in parts[:-1]), 0x6F + int(parts[-1][1:]))
+    key = parts[-1]
+    vk = (0x6F + int(key[1:]) if key.startswith('F') else
+          0x60 + int(key[3:]) if key.startswith('Num') else 0x30 + int(key))
+    return (0x4000 | sum(flags[x] for x in parts[:-1]), vk)
+
+
+TONES = {'짧은 삑': [(880, 100)], '두 번': [(660, 100), (880, 130)],
+         '높은 음': [(1200, 160)], '낮은 음': [(480, 180)]}
+SOUND_DEFAULTS = {'hotkey_enabled': True, 'chat_enabled': True,
+                  'hotkey_tone': '짧은 삑', 'chat_tone': '두 번'}
+
+
+def load_sounds(path=None):
+    path = SOUNDS_FILE if path is None else path
+    cfg = SOUND_DEFAULTS.copy()
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if isinstance(data, dict):
+            for name in ('hotkey_enabled', 'chat_enabled'):
+                if isinstance(data.get(name), bool):
+                    cfg[name] = data[name]
+            for name in ('hotkey_tone', 'chat_tone'):
+                if data.get(name) in TONES:
+                    cfg[name] = data[name]
+    except (OSError, ValueError, TypeError):
+        pass
+    return cfg
+
+
+class IncomingTracker:
+    """Baseline existing chat; report only subsequent increases for this connection."""
+    def __init__(self):
+        self.last = None
+
+    def observe(self, connected, count=None):
+        if not connected:
+            self.last = None
+            return False
+        if count is None:
+            return False
+        changed = self.last is not None and count > self.last
+        self.last = count
+        return changed
+
+
+class SoundWorker(threading.Thread):
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.requests = queue.Queue(maxsize=8)
+
+    def run(self):
+        import winsound
+        while True:
+            tone = self.requests.get()
+            if tone is None:
+                return
+            try:
+                for freq, duration in TONES.get(tone, []):
+                    winsound.Beep(freq, duration)
+                    time.sleep(0.035)
+            except (RuntimeError, OSError):
+                pass
 
 
 def load_presets(path=None):
@@ -171,10 +225,10 @@ def get_config():
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title('Handsfriend 연결 도우미 v0.9.5')
-        self.root.geometry('760x790')
+        self.root.title('Handsfriend 연결 도우미 v0.9.6')
+        self.root.geometry(f'{min(1120, root.winfo_screenwidth()-40)}x{min(790, root.winfo_screenheight()-100)}')
         self.root.resizable(True, True)
-        self.root.minsize(680, 250)
+        self.root.minsize(min(900, root.winfo_screenwidth()-40), 250)
         self.commands = queue.Queue()
         self.thread = None
         self.closed = False
@@ -201,48 +255,77 @@ class App:
         self.hotkey_worker = None
         self.hotkey_status = tk.StringVar(value='핫키 준비 중')
 
-        top = ttk.Frame(root, padding=12)
+        sounds = load_sounds()
+        self.hotkey_sound = tk.BooleanVar(value=sounds['hotkey_enabled'])
+        self.chat_sound = tk.BooleanVar(value=sounds['chat_enabled'])
+        self.hotkey_tone = tk.StringVar(value=sounds['hotkey_tone'])
+        self.chat_tone = tk.StringVar(value=sounds['chat_tone'])
+        self.sound_events = queue.Queue()
+        self.sound_worker = SoundWorker() if os.name == 'nt' else None
+        if self.sound_worker:
+            self.sound_worker.start()
+
+        # Only the whole window scrolls when its content exceeds the display.
+        self.canvas = tk.Canvas(root, highlightthickness=0)
+        self.window_scroll = ttk.Scrollbar(root, orient='vertical', command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.window_scroll.set)
+        self.canvas.pack(side='left', fill='both', expand=True)
+        self.content = ttk.Frame(self.canvas)
+        self.content_window = self.canvas.create_window((0, 0), window=self.content, anchor='nw')
+        self.content.bind('<Configure>', self.update_scroll_region)
+        self.canvas.bind('<Configure>', self.resize_content)
+        root.bind_all('<MouseWheel>', self.scroll_window, add='+')
+
+        top = ttk.Frame(self.content, padding=(8, 5))
         top.pack(fill='x')
-        ttk.Label(top, text='Handsfriend · 자동 연결 및 시작 인사', font=('', 14, 'bold')).pack(pady=(0, 8))
-        ttk.Label(top, textvariable=self.status, wraplength=520, justify='center').pack(pady=(0, 8))
+        ttk.Label(top, textvariable=self.status, wraplength=850, justify='left').pack(anchor='w')
         buttons = ttk.Frame(top)
-        buttons.pack(fill='x')
-        self.connect_btn = ttk.Button(buttons, text='1. Chrome 연결', command=self.connect)
+        buttons.pack(fill='x', pady=3)
+        self.connect_btn = ttk.Button(buttons, text='Chrome 연결', command=self.connect)
         self.connect_btn.pack(side='left', expand=True, fill='x', padx=2)
-        self.start_btn = ttk.Button(buttons, text='2. 자동 연결 시작', command=self.start, state='disabled')
+        self.start_btn = ttk.Button(buttons, text='자동 연결 시작', command=self.start, state='disabled')
         self.start_btn.pack(side='left', expand=True, fill='x', padx=2)
         self.stop_btn = ttk.Button(buttons, text='중지', command=self.stop, state='disabled')
         self.stop_btn.pack(side='left', expand=True, fill='x', padx=2)
 
-        settings = self.collapsible_section(root, '자동화 설정')
+        settings_grid = ttk.Frame(self.content)
+        settings_grid.pack(fill='x', padx=6)
+        settings_grid.columnconfigure(0, weight=1, uniform='settings')
+        settings_grid.columnconfigure(1, weight=1, uniform='settings')
+        left = ttk.Frame(settings_grid)
+        left.grid(row=0, column=0, sticky='nsew')
+        right = ttk.Frame(settings_grid)
+        right.grid(row=0, column=1, sticky='nsew')
+        settings = self.collapsible_section(left, '자동화 설정')
         row = ttk.Frame(settings)
-        row.pack(fill='x', pady=3)
-        ttk.Label(row, text='대화 종료 후 재연결 대기').pack(side='left')
-        ttk.Entry(row, textvariable=self.reconnect, width=7).pack(side='left', padx=8)
+        row.pack(fill='x')
+        ttk.Label(row, text='재연결 대기').pack(side='left')
+        ttk.Entry(row, textvariable=self.reconnect, width=5).pack(side='left', padx=4)
         ttk.Label(row, text='초').pack(side='left')
-        ttk.Checkbutton(settings, text='연결 후 시작 인사 자동 전송', variable=self.greeting).pack(anchor='w', pady=2)
-        ttk.Checkbutton(settings, text='상대방이 답장하면 남은 인사 중단', variable=self.stop_on_reply).pack(anchor='w', pady=2)
-        ttk.Label(settings, text='각 지연시간은 직전 메시지 전송 후 기준 (첫 줄은 연결 후 기준)', foreground='gray').pack(anchor='w', pady=(4, 0))
+        flags = ttk.Frame(settings)
+        flags.pack(fill='x')
+        ttk.Checkbutton(flags, text='자동 인사', variable=self.greeting).pack(side='left')
+        ttk.Checkbutton(flags, text='답장 시 인사 중단', variable=self.stop_on_reply).pack(side='left')
+        ttk.Button(settings, text='설정 저장', command=self.save_settings).pack(anchor='e')
 
-        filters = self.collapsible_section(root, '자동 매칭 필터 · 나이 / 성별 / 비공개')
-        ttk.Checkbutton(filters, text='자동 매칭 필터 사용', variable=self.filter_enabled).pack(anchor='w')
-        ttk.Label(filters, text='허용 연령대 (복수 선택)').pack(anchor='w', pady=(7, 2))
+        filters = self.collapsible_section(right, '매칭 필터')
+        ttk.Checkbutton(filters, text='필터 사용', variable=self.filter_enabled).pack(anchor='w')
         age_frame = ttk.Frame(filters)
         age_frame.pack(fill='x')
         for i, (age, var) in enumerate(self.age_vars.items()):
-            ttk.Checkbutton(age_frame, text=age, variable=var).grid(row=i // 3, column=i % 3, sticky='w', padx=5)
-        ttk.Label(filters, text='허용 성별 (복수 선택)').pack(anchor='w', pady=(7, 2))
+            ttk.Checkbutton(age_frame, text=age, variable=var).grid(row=i // 3, column=i % 3, sticky='w', padx=2)
         gender_frame = ttk.Frame(filters)
         gender_frame.pack(fill='x')
         for gender, var in self.gender_vars.items():
-            ttk.Checkbutton(gender_frame, text=gender, variable=var).pack(side='left', padx=5)
-        ttk.Label(filters, text='상대 프로필 비공개').pack(anchor='w', pady=(7, 2))
-        ttk.Radiobutton(filters, text='자동 스킵', variable=self.private_policy, value='skip').pack(anchor='w')
-        ttk.Radiobutton(filters, text='대화 허용', variable=self.private_policy, value='allow').pack(anchor='w')
-        ttk.Label(filters, text='프로필 확인 2초 후 판정 · 확인 오류 시 자동 종료하지 않음', foreground='gray').pack(anchor='w')
-        ttk.Button(filters, text='필터 설정 저장 / 적용', command=self.save_settings).pack(anchor='e', pady=(5, 0))
+            ttk.Checkbutton(gender_frame, text=gender, variable=var).pack(side='left', padx=2)
+        private = ttk.Frame(filters)
+        private.pack(fill='x')
+        ttk.Label(private, text='비공개:').pack(side='left')
+        ttk.Radiobutton(private, text='스킵', variable=self.private_policy, value='skip').pack(side='left')
+        ttk.Radiobutton(private, text='허용', variable=self.private_policy, value='allow').pack(side='left')
+        ttk.Button(private, text='저장', command=self.save_settings).pack(side='right')
 
-        holder = self.collapsible_section(root, '시작 메시지 (순서대로 전송)', expandable=True)
+        holder = self.collapsible_section(self.content, '시작 메시지 설정', initially_open=False)
         self.msg_frame = ttk.Frame(holder)
         self.msg_frame.pack(fill='both', expand=True)
         actions = ttk.Frame(holder)
@@ -254,52 +337,58 @@ class App:
                 self.add_row(str(m.get('text', '')), m.get('delay', 3))
         if not self.rows:
             self.add_row('', 3)
-        quick = self.collapsible_section(root, '빠른 답장 · 문구 / 단축키 설정')
+        quick = self.collapsible_section(self.content, '빠른 답장')
         header = ttk.Frame(quick)
         header.pack(fill='x')
-        ttk.Checkbutton(header, text='전역 핫키 사용', variable=self.hotkeys_enabled,
+        ttk.Checkbutton(header, text='전역 핫키', variable=self.hotkeys_enabled,
                         command=self.toggle_hotkeys).pack(side='left')
-        ttk.Label(header, textvariable=self.hotkey_status).pack(side='right')
-        self.reply_page = 0
+        ttk.Label(header, textvariable=self.hotkey_status).pack(side='left', padx=5)
+        ttk.Button(header, text='저장 / 적용', command=self.save_presets).pack(side='right')
+        ttk.Button(header, text='+ 답장 추가', command=self.add_preset).pack(side='right', padx=3)
+        soundbar = ttk.Frame(quick)
+        soundbar.pack(fill='x', pady=3)
+        for col, (label, enabled_var, tone_var) in enumerate((
+            ('핫키 감지음', self.hotkey_sound, self.hotkey_tone),
+            ('새 채팅 알림음', self.chat_sound, self.chat_tone),
+        )):
+            soundbar.columnconfigure(col, weight=1, uniform='sound')
+            group = ttk.Frame(soundbar)
+            group.grid(row=0, column=col, sticky='ew', padx=2)
+            ttk.Checkbutton(group, text=label, variable=enabled_var,
+                            command=self.save_sounds).pack(side='left')
+            tone_box = ttk.Combobox(group, textvariable=tone_var, values=list(TONES), width=10, state='readonly')
+            tone_box.pack(side='left', padx=2)
+            tone_box.bind('<<ComboboxSelected>>', lambda e: self.save_sounds())
+            ttk.Button(group, text='듣기', width=5,
+                       command=lambda v=tone_var: self.play_tone(v.get())).pack(side='left')
+        self.last_event = tk.StringVar(value='감지 기록 없음')
+        ttk.Label(quick, textvariable=self.last_event, foreground='gray').pack(anchor='w')
         self.reply_frame = ttk.Frame(quick)
-        self.reply_frame.pack(fill='x', pady=5)
-        self.reply_page_label = tk.StringVar(value='')
-        self.reply_empty_label = ttk.Label(self.reply_frame, text='등록된 답장이 없습니다.')
-        actions = ttk.Frame(quick)
-        actions.pack(fill='x')
-        ttk.Button(actions, text='+ 답장 추가', command=self.add_preset).pack(side='left')
-        nav = ttk.Frame(actions)
-        nav.pack(side='left', expand=True)
-        self.reply_prev = ttk.Button(nav, text='◀ 이전', width=8, command=lambda: self.move_reply_page(-1))
-        self.reply_prev.pack(side='left')
-        ttk.Label(nav, textvariable=self.reply_page_label, width=22, anchor='center').pack(side='left')
-        self.reply_next = ttk.Button(nav, text='다음 ▶', width=8, command=lambda: self.move_reply_page(1))
-        self.reply_next.pack(side='left')
+        self.reply_frame.pack(fill='x', pady=3)
+        for col in (0, 1):
+            self.reply_frame.columnconfigure(col, weight=1, uniform='replies')
         for item in saved_replies:
             self.add_preset(item['text'], item['hotkey'], refresh=False)
-        self.show_reply_page(0, resize=False)
-        ttk.Button(actions, text='저장 / 핫키 적용', command=self.save_presets).pack(side='right')
-        ttk.Label(quick, text='문구는 60자 이내 · 핫키 없음 선택 가능 · 변경 후 저장 / 적용',
-                  foreground='gray').pack(anchor='w')
-        ttk.Label(quick, text='전역 핫키는 다른 앱에서도 작동합니다. 필요 없으면 꺼주세요.',
+        self.layout_replies(resize=False)
+        ttk.Label(quick, text='문구 60자 이내 · 변경 후 저장 / 적용 · 빈 문구는 핫키 미등록',
                   foreground='gray').pack(anchor='w')
         if os.name == 'nt':
             self.hotkey_worker = HotkeyWorker(self.hotkey_events)
             self.hotkey_worker.start()
         self.apply_hotkeys(saved_replies)
         self.poll_hotkeys()
-        ttk.Label(root, text='프로필·CAPTCHA는 직접 완료하세요. 실제 대화와 종료는 직접 진행합니다.\n사이트 이용규칙을 확인하고 과도한 반복 전송은 피하세요.', foreground='gray', justify='center').pack(pady=(0, 12))
+        ttk.Label(self.content, text='프로필·CAPTCHA는 직접 완료하세요. 실제 대화와 종료는 직접 진행합니다.\n사이트 이용규칙을 확인하고 과도한 반복 전송은 피하세요.', foreground='gray', justify='center').pack(pady=(0, 12))
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.after_idle(self.fit_window_height)
 
-    def collapsible_section(self, parent, title, expandable=False):
+    def collapsible_section(self, parent, title, initially_open=True):
         """A section whose contents can be hidden without losing widget values."""
         outer = ttk.Frame(parent)
-        outer.pack(fill='x', padx=12, pady=(0, 8))
+        outer.pack(fill='x', padx=4, pady=(0, 4))
         header = ttk.Frame(outer)
         header.pack(fill='x')
-        body = ttk.Frame(outer, padding=(10, 8, 10, 8))
-        expanded = tk.BooleanVar(value=True)
+        body = ttk.Frame(outer, padding=(4, 3, 4, 3))
+        expanded = tk.BooleanVar(value=initially_open)
 
         def toggle():
             if expanded.get():
@@ -313,68 +402,85 @@ class App:
                 toggle_btn.configure(text='▼  ' + title)
                 self.root.after_idle(self.fit_window_height)
 
-        toggle_btn = ttk.Button(header, text='▼  ' + title, command=toggle)
+        toggle_btn = ttk.Button(header, text=('▼  ' if initially_open else '▶  ') + title, command=toggle)
         toggle_btn.pack(fill='x')
-        body.pack(fill='x')
+        if initially_open:
+            body.pack(fill='x')
         return body
 
+    def resize_content(self, event):
+        self.canvas.itemconfigure(self.content_window, width=event.width)
+        self.update_scroll_region()
+
+    def update_scroll_region(self, event=None):
+        self.canvas.configure(scrollregion=self.canvas.bbox('all'))
+        overflow = self.content.winfo_reqheight() > self.canvas.winfo_height() + 2
+        if overflow and not self.window_scroll.winfo_ismapped():
+            self.window_scroll.pack(side='right', fill='y', before=self.canvas)
+        elif not overflow and self.window_scroll.winfo_ismapped():
+            self.window_scroll.pack_forget()
+            self.canvas.yview_moveto(0)
+
+    def scroll_window(self, event):
+        if self.content.winfo_reqheight() > self.canvas.winfo_height():
+            self.canvas.yview_scroll(-int(event.delta / 120), 'units')
+
     def fit_window_height(self):
-        """Resize to the visible sections, avoiding an empty expanding center."""
         if self.closed:
             return
         self.root.update_idletasks()
-        required = max(250, self.root.winfo_reqheight())
+        required = max(250, self.content.winfo_reqheight()+8)
         screen_limit = max(300, self.root.winfo_screenheight() - 100)
-        height = min(required, screen_limit)
-        self.root.geometry(f'{max(760, self.root.winfo_width())}x{height}')
+        self.root.geometry(f'{self.root.winfo_width()}x{min(required, screen_limit)}')
+        self.root.after_idle(self.update_scroll_region)
 
     def add_preset(self, text='', hotkey='없음', refresh=True):
         frame = ttk.Frame(self.reply_frame)
         row = {'frame': frame, 'text': tk.StringVar(value=text),
-               'hotkey': tk.StringVar(value=hotkey), 'state': tk.StringVar(value='미적용')}
-        row['number'] = ttk.Label(frame, width=4)
-        row['number'].pack(side='left')
-        ttk.Entry(frame, textvariable=row['text']).pack(side='left', fill='x', expand=True, padx=3)
-        ttk.Combobox(frame, textvariable=row['hotkey'], values=HOTKEY_OPTIONS, width=16,
-                     state='readonly').pack(side='left', padx=3)
-        ttk.Label(frame, textvariable=row['state'], width=11).pack(side='left')
-        ttk.Button(frame, text='전송', width=5,
-                   command=lambda: self.send_preset_text(row['text'].get())).pack(side='left', padx=2)
-        ttk.Button(frame, text='삭제', width=5,
-                   command=lambda: self.remove_preset(row)).pack(side='left', padx=2)
+               'hotkey': tk.StringVar(value=hotkey), 'state': tk.StringVar(value='–')}
+        ttk.Combobox(frame, textvariable=row['hotkey'], values=HOTKEY_OPTIONS, width=12,
+                     state='readonly').pack(side='left', padx=(0, 2))
+        ttk.Entry(frame, textvariable=row['text'], width=12).pack(side='left', fill='x', expand=True, padx=2)
+        ttk.Label(frame, textvariable=row['state'], width=4).pack(side='left')
+        ttk.Button(frame, text='전송', width=4,
+                   command=lambda: self.send_preset_text(row['text'].get())).pack(side='left', padx=1)
+        ttk.Button(frame, text='×', width=2,
+                   command=lambda: self.remove_preset(row)).pack(side='left', padx=1)
         self.preset_rows.append(row)
-        self.renumber_presets()
         if refresh:
-            self.show_reply_page((len(self.preset_rows)-1) // REPLIES_PER_PAGE)
+            self.layout_replies()
+            self.root.after_idle(lambda: self.canvas.yview_moveto(1.0))
 
-    def show_reply_page(self, page, resize=True):
-        current, pages, start, end = reply_page_bounds(len(self.preset_rows), page)
-        self.reply_page = current
-        self.reply_empty_label.pack_forget()
-        for row in self.preset_rows:
-            row['frame'].pack_forget()
-        for row in self.preset_rows[start:end]:
-            row['frame'].pack(fill='x', pady=2)
-        if not self.preset_rows:
-            self.reply_empty_label.pack(anchor='w', pady=6)
-        self.reply_page_label.set(f'{current+1} / {pages} 페이지 · 총 {len(self.preset_rows)}개')
-        self.reply_prev.configure(state='normal' if current > 0 else 'disabled')
-        self.reply_next.configure(state='normal' if current < pages-1 else 'disabled')
+    def layout_replies(self, resize=True):
+        for idx, row in enumerate(self.preset_rows):
+            row['frame'].grid(row=idx//2, column=idx%2, sticky='ew', padx=3, pady=2)
         if resize:
             self.root.after_idle(self.fit_window_height)
 
-    def move_reply_page(self, delta):
-        self.show_reply_page(self.reply_page + delta)
+    def save_sounds(self):
+        config = {'hotkey_enabled': self.hotkey_sound.get(), 'chat_enabled': self.chat_sound.get(),
+                  'hotkey_tone': self.hotkey_tone.get(), 'chat_tone': self.chat_tone.get()}
+        try:
+            BASE.mkdir(parents=True, exist_ok=True)
+            tmp = SOUNDS_FILE.with_suffix('.tmp')
+            tmp.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding='utf-8')
+            tmp.replace(SOUNDS_FILE)
+        except OSError as exc:
+            self.status.set('알림음 설정 저장 실패: ' + str(exc))
 
-    def renumber_presets(self):
-        for idx, row in enumerate(self.preset_rows, 1):
-            row['number'].configure(text=str(idx))
+    def play_tone(self, tone):
+        if self.sound_worker:
+            try:
+                self.sound_worker.requests.put_nowait(tone)
+            except queue.Full:
+                pass
+        else:
+            self.root.bell()
 
     def remove_preset(self, row):
         self.preset_rows.remove(row)
         row['frame'].destroy()
-        self.renumber_presets()
-        self.show_reply_page(self.reply_page)
+        self.layout_replies()
         # Old assignments must not target a deleted or shifted row.
         self.hotkey_generation += 1
         self.applied_replies = []
@@ -382,7 +488,7 @@ class App:
             self.hotkey_worker.requests.put((self.hotkey_generation, []))
         self.hotkey_status.set('변경됨 · 저장 / 적용 필요')
         for item in self.preset_rows:
-            item['state'].set('미적용')
+            item['state'].set('–')
 
     def preset_snapshot(self):
         replies = []
@@ -432,14 +538,14 @@ class App:
         entries = [(i, item['hotkey']) for i, item in enumerate(replies)
                    if item['text'] and item['hotkey'] != '없음' and self.hotkeys_enabled.get()]
         for row in self.preset_rows:
-            row['state'].set('대기' if self.hotkeys_enabled.get() else '꺼짐')
+            row['state'].set('…' if self.hotkeys_enabled.get() else '–')
         if self.hotkey_worker:
             self.hotkey_status.set('등록 중' if entries else '등록할 핫키 없음')
             self.hotkey_worker.requests.put((self.hotkey_generation, entries))
         else:
             self.hotkey_status.set('Windows에서만 지원')
             for row in self.preset_rows:
-                row['state'].set('지원 안 됨')
+                row['state'].set('–')
 
     def send_preset_text(self, text):
         if not self.ready:
@@ -463,6 +569,9 @@ class App:
                 if kind == 'pressed':
                     idx, = data
                     if self.hotkeys_enabled.get() and idx < len(self.applied_replies):
+                        self.last_event.set(f"{time.strftime('%H:%M:%S')} · 핫키 {self.applied_replies[idx]['hotkey']} 감지")
+                        if self.hotkey_sound.get():
+                            self.play_tone(self.hotkey_tone.get())
                         self.send_preset_text(self.applied_replies[idx]['text'])
                 elif kind == 'registered':
                     ok, errors = data
@@ -470,8 +579,15 @@ class App:
                     self.hotkey_status.set(f'{len(ok)}/{wanted}개 등록' if self.hotkeys_enabled.get()
                                            else '핫키 꺼짐')
                     for idx, row in enumerate(self.preset_rows):
-                        row['state'].set('등록 완료' if idx in ok else
-                                         f'실패({errors[idx]})' if idx in errors else '미등록')
+                        row['state'].set('✓' if idx in ok else '실패' if idx in errors else '–')
+        except queue.Empty:
+            pass
+        try:
+            while True:
+                self.sound_events.get_nowait()
+                self.last_event.set(f"{time.strftime('%H:%M:%S')} · 상대 메시지 감지")
+                if self.chat_sound.get():
+                    self.play_tone(self.chat_tone.get())
         except queue.Empty:
             pass
         self.root.after(50, self.poll_hotkeys)
@@ -590,6 +706,11 @@ class App:
             self.hotkey_worker.requests.put('close')
             self.hotkey_worker.join(timeout=0.4)
         self.commands.put('quit')
+        if self.sound_worker:
+            try:
+                self.sound_worker.requests.put_nowait(None)
+            except queue.Full:
+                pass
         self.root.destroy()
 
     def worker(self):
@@ -602,6 +723,7 @@ class App:
         next_msg = 0
         next_due = None
         seen_inbound = 0
+        incoming_tracker = IncomingTracker()
         active_sequence = []
         active_stop_on_reply = True
         greeting_cancelled = False
@@ -688,6 +810,11 @@ class App:
                     if page.is_closed():
                         self.ui('탭이 닫혔습니다. 다시 연결해 주세요.', ready=False, auto=False)
                         return
+                    # Independently observe incoming messages in manual and automatic modes.
+                    connected_for_sound = visible(page.get_by_text('상대와 연결됨', exact=False))
+                    count_for_sound = self.inbound_count(page, on_error=None) if connected_for_sound else None
+                    if incoming_tracker.observe(connected_for_sound, count_for_sound):
+                        self.sound_events.put('incoming')
                     # Keep observing connection state even when auto matchmaking is off.
                     # Otherwise quick replies cannot work during manual conversations.
                     if not auto and phase != 'chatting':
@@ -912,13 +1039,13 @@ class App:
             return False
 
     @staticmethod
-    def inbound_count(page):
+    def inbound_count(page, on_error=0):
         # Site-specific incoming message DOM isn't yet verified. A conservative
         # selector: only count explicitly labelled incoming messages.
         try:
             return page.locator('[data-role="incoming"], [data-sender="other"], .message.incoming').count()
         except Exception:
-            return 0
+            return on_error
 
     @staticmethod
     def input_text(page):

@@ -1,12 +1,15 @@
-HandsfriendHelper v0.9.5 — 빠른 답장 업데이트
+HandsfriendHelper v0.9.6 — 빠른 답장 업데이트
 
 Windows에서 압축을 풀고 Python 3.13이 설치된 상태에서 run.bat을 실행하세요.
-EXE가 필요하면 build.bat을 실행하면 dist 폴더에 v0.9.5 실행 파일이 만들어집니다.
+EXE가 필요하면 build.bat을 실행하면 dist 폴더에 v0.9.6 실행 파일이 만들어집니다.
 이 ZIP에는 이전 버전의 EXE가 포함되어 있지 않습니다.
 
-- 스크롤 없이 6개씩 페이지 전환(이전/다음), 추가 시 마지막 페이지 이동
+- 빠른 답장 2열, 페이지 없이 추가할 때마다 아래로 확장. 화면 높이 초과 시 전체 창만 스크롤
+- 자동화 설정 / 매칭 필터 좌우 배치, 시작 메시지 기본 접힘
+- 핫키 감지음과 새 채팅 알림음 각각 켜기/끄기, 네 종류 선택, 듣기 및 자동 저장
+- 핫키 감지 여부와 상대 메시지 감지 시각 표시. 감지음은 전송 성공 여부와 별개
 - + 답장 추가 / 삭제: 필요한 만큼 등록 가능
-- 단축키: 없음, F1~F12 및 Ctrl/Alt/Shift 조합 중 선택
+- 단축키: 없음, F1~F12, 숫자패드, Ctrl/Alt/Shift 조합 중 선택
 - 저장 / 핫키 적용: 중복 검사 및 등록 성공/실패 표시
 - 전역 핫키 사용 체크 해제: 등록 즉시 해제
 - 기존 quick_replies.json의 문구와 F키 배정은 자동으로 읽습니다.
@@ -15,5 +18,15 @@ EXE가 필요하면 build.bat을 실행하면 dist 폴더에 v0.9.5 실행 파�
 - Win32는 F12 등 일부 키 등록을 거부할 수 있습니다. 실패 시 다른 조합을 선택하세요.
 - Chrome 연결, 시작 메시지, 매칭 설정은 기존 구조를 유지합니다.
 
-검증 범위: Python 문법 및 설정 호환성, 단축키 매핑 테스트.
+검증 범위: Python 문법, 설정 호환성, 2열 배치 로직, 단축키 매핑, 알림 중복 방지 및 토글 테스트.
+새 채팅 알림은 기존 수신 메시지 DOM 선택자를 사용하므로 실제 사이트에서 감지 여부 확인이 필요합니다. 게임 중 핫키도 실기기 검증 대상입니다.
 Windows 실기기 테스트 및 EXE 빌드는 이 배포본에 포함되지 않습니다.
+
+GitHub 버전 관리
+처음: git clone https://github.com/leewu08/handhelpfreind.git
+업데이트: git switch main && git pull --ff-only
+태그 동기화: git fetch --tags
+버전 목록: git tag --list
+이전 버전 실행: git switch --detach v0.9.5 (앱 종료 후 run.bat 실행)
+최신 복귀: git switch main
+사용자 설정은 %LOCALAPPDATA%\HandsfriendHelper에 보관됩니다. v0.9.3으로 돌아갈 경우 새 형식의 quick_replies.json은 구버전과 호환되지 않으므로 미리 백업하세요.

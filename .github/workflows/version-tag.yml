@@ -1,0 +1,40 @@
+name: Tag version
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [VERSION, .github/workflows/version-tag.yml]
+permissions:
+  contents: write
+concurrency:
+  group: version-tag
+  cancel-in-progress: false
+jobs:
+  tag:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Create missing version tags without replacing existing tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin --tags
+          version="$(tr -d '\r\n' < VERSION)"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          add_tag() {
+            local tag="$1" sha="$2"
+            git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              [[ "$(git rev-parse "$tag^{commit}")" == "$sha" ]] || { echo "Tag $tag already points elsewhere; refusing to change it"; exit 1; }
+            else
+              git tag "$tag" "$sha"
+              git push origin "refs/tags/$tag"
+            fi
+          }
+          add_tag v0.9.3 31314878784dded796867a292f613725a38b0d52
+          add_tag v0.9.4 bcab0fa355ae5555f47bebe30b13d0acf871fd37
+          add_tag v0.9.5 fc164bf802ef84f3fc240a0bbe2023f58883a1a3
+          add_tag "$version" "$GITHUB_SHA"
