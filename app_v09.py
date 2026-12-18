@@ -78,7 +78,7 @@ def get_config():
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title('Handsfriend 연결 도우미 v0.9.0')
+        self.root.title('Handsfriend 연결 도우미 v0.9.1')
         self.root.geometry('620x790')
         self.root.minsize(510, 520)
         self.commands = queue.Queue()
@@ -109,8 +109,7 @@ class App:
         self.stop_btn = ttk.Button(buttons, text='중지', command=self.stop, state='disabled')
         self.stop_btn.pack(side='left', expand=True, fill='x', padx=2)
 
-        settings = ttk.LabelFrame(root, text='자동화 설정', padding=10)
-        settings.pack(fill='x', padx=12, pady=(0, 8))
+        settings = self.collapsible_section(root, '자동화 설정')
         row = ttk.Frame(settings)
         row.pack(fill='x', pady=3)
         ttk.Label(row, text='대화 종료 후 재연결 대기').pack(side='left')
@@ -120,8 +119,7 @@ class App:
         ttk.Checkbutton(settings, text='상대방이 답장하면 남은 인사 중단', variable=self.stop_on_reply).pack(anchor='w', pady=2)
         ttk.Label(settings, text='각 지연시간은 직전 메시지 전송 후 기준 (첫 줄은 연결 후 기준)', foreground='gray').pack(anchor='w', pady=(4, 0))
 
-        holder = ttk.LabelFrame(root, text='시작 메시지 (순서대로 전송)', padding=10)
-        holder.pack(fill='both', expand=True, padx=12, pady=(0, 8))
+        holder = self.collapsible_section(root, '시작 메시지 (순서대로 전송)', expandable=True)
         self.msg_frame = ttk.Frame(holder)
         self.msg_frame.pack(fill='both', expand=True)
         actions = ttk.Frame(holder)
@@ -133,8 +131,7 @@ class App:
                 self.add_row(str(m.get('text', '')), m.get('delay', 3))
         if not self.rows:
             self.add_row('', 3)
-        quick = ttk.LabelFrame(root, text='빠른 답장 · 입력만 (Ctrl+Alt+1~6)', padding=10)
-        quick.pack(fill='x', padx=12, pady=(0, 8))
+        quick = self.collapsible_section(root, '빠른 답장 · 예약 전송 (Ctrl+Alt+1~6)')
         for i, var in enumerate(self.presets):
             line = ttk.Frame(quick)
             line.pack(fill='x', pady=2)
@@ -142,10 +139,34 @@ class App:
             ttk.Entry(line, textvariable=var).pack(side='left', fill='x', expand=True, padx=4)
             ttk.Button(line, text='예약 전송', command=lambda idx=i: self.queue_preset(idx)).pack(side='left')
         ttk.Button(quick, text='빠른 답장 저장', command=self.save_presets).pack(anchor='e', pady=(6, 0))
-        ttk.Label(quick, text='빠른 답장은 입력만 · START 인사는 글자 수에 따라 1~10초 후 자동 전송', foreground='gray').pack(anchor='w')
+        ttk.Label(quick, text='빠른 답장과 START 인사 모두 입력 후 글자 수에 따라 1~10초 뒤 자동 전송', foreground='gray').pack(anchor='w')
         self.install_hotkeys()
         ttk.Label(root, text='프로필·CAPTCHA는 직접 완료하세요. 실제 대화와 종료는 직접 진행합니다.\n사이트 이용규칙을 확인하고 과도한 반복 전송은 피하세요.', foreground='gray', justify='center').pack(pady=(0, 12))
         root.protocol('WM_DELETE_WINDOW', self.close)
+
+    def collapsible_section(self, parent, title, expandable=False):
+        """A section whose contents can be hidden without losing widget values."""
+        outer = ttk.Frame(parent)
+        outer.pack(fill='both' if expandable else 'x', expand=expandable, padx=12, pady=(0, 8))
+        header = ttk.Frame(outer)
+        header.pack(fill='x')
+        body = ttk.Frame(outer, padding=(10, 8, 10, 8))
+        expanded = tk.BooleanVar(value=True)
+
+        def toggle():
+            if expanded.get():
+                body.pack_forget()
+                expanded.set(False)
+                toggle_btn.configure(text='▶  ' + title)
+            else:
+                body.pack(fill='both' if expandable else 'x', expand=expandable)
+                expanded.set(True)
+                toggle_btn.configure(text='▼  ' + title)
+
+        toggle_btn = ttk.Button(header, text='▼  ' + title, command=toggle)
+        toggle_btn.pack(fill='x')
+        body.pack(fill='both' if expandable else 'x', expand=expandable)
+        return body
 
     def save_presets(self):
         texts = [v.get().strip() for v in self.presets]
