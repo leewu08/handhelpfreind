@@ -1,0 +1,29 @@
+name: Build Handsfriend Helper Windows EXE
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - app.py
+      - requirements.txt
+      - .github/workflows/windows-build.yml
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Build Windows EXE
+        run: python -m PyInstaller --onefile --windowed --clean --noconfirm --name HandsfriendHelper_v0.9.3 app.py
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: HandsfriendHelper_v0.9.3_Windows
+          path: dist/HandsfriendHelper_v0.9.3.exe
+          if-no-files-found: error
