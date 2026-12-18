@@ -133,7 +133,7 @@ class App:
                 self.add_row(str(m.get('text', '')), m.get('delay', 3))
         if not self.rows:
             self.add_row('', 3)
-        quick = ttk.LabelFrame(root, text='빠른 답장 · 버튼 또는 Ctrl+Alt+1~6', padding=10)
+        quick = ttk.LabelFrame(root, text='빠른 답장 · 입력만 (Ctrl+Alt+1~6)', padding=10)
         quick.pack(fill='x', padx=12, pady=(0, 8))
         for i, var in enumerate(self.presets):
             line = ttk.Frame(quick)
@@ -142,7 +142,7 @@ class App:
             ttk.Entry(line, textvariable=var).pack(side='left', fill='x', expand=True, padx=4)
             ttk.Button(line, text='예약 전송', command=lambda idx=i: self.queue_preset(idx)).pack(side='left')
         ttk.Button(quick, text='빠른 답장 저장', command=self.save_presets).pack(anchor='e', pady=(6, 0))
-        ttk.Label(quick, text='입력창에 먼저 넣고 글자 수에 따라 1~10초 뒤 전송 · 직접 수정하면 취소', foreground='gray').pack(anchor='w')
+        ttk.Label(quick, text='빠른 답장은 입력만 · START 인사는 글자 수에 따라 1~10초 후 자동 전송', foreground='gray').pack(anchor='w')
         self.install_hotkeys()
         ttk.Label(root, text='프로필·CAPTCHA는 직접 완료하세요. 실제 대화와 종료는 직접 진행합니다.\n사이트 이용규칙을 확인하고 과도한 반복 전송은 피하세요.', foreground='gray', justify='center').pack(pady=(0, 12))
         root.protocol('WM_DELETE_WINDOW', self.close)
@@ -371,9 +371,7 @@ class App:
                                     next_due = None
                                     greeting_cancelled = True
                                     if self.fill_message(page, text):
-                                        pending = {'text': text, 'due': time.monotonic() + typing_delay(text),
-                                                   'kind': 'preset', 'session': session}
-                                        self.ui(f'빠른 답장 입력 완료 · {typing_delay(text):.1f}초 후 전송')
+                                        self.ui('빠른 답장 입력 완료 · 전송은 직접 눌러주세요')
                                     else:
                                         self.ui('입력창이 비어 있고 대화 중일 때만 빠른 답장을 예약할 수 있습니다.')
                                 else:
