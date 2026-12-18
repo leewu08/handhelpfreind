@@ -11,7 +11,10 @@ on:
       - requirements.txt
       - .github/workflows/windows-build.yml
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: handsfriend-windows-main
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: windows-latest
@@ -37,7 +40,8 @@ jobs:
           $name = '${{ steps.version.outputs.name }}'
           New-Item -ItemType Directory -Force -Path package | Out-Null
           Copy-Item app.py,requirements.txt,build.bat,run.bat,README.txt,VERSION -Destination package
-          Copy-Item "dist/$name.exe" -Destination package
+          New-Item -ItemType Directory -Force -Path package/dist | Out-Null
+          Copy-Item "dist/$name.exe" -Destination package/dist
           Compress-Archive -Path package/* -DestinationPath "${name}_Complete.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
@@ -49,3 +53,17 @@ jobs:
           name: ${{ steps.version.outputs.name }}_Windows
           path: dist/${{ steps.version.outputs.name }}.exe
           if-no-files-found: error
+      - name: Publish executable to main
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -r --cached --ignore-unmatch dist
+          git add -f dist/*.exe
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          git commit -m "Publish Windows executable [skip ci]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push origin HEAD:main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
