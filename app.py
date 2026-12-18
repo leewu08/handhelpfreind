@@ -37,6 +37,15 @@ DEFAULTS = {
 }
 
 
+REPLIES_PER_PAGE = 6
+
+
+def reply_page_bounds(count, page):
+    pages = max(1, (count + REPLIES_PER_PAGE - 1) // REPLIES_PER_PAGE)
+    page = max(0, min(page, pages - 1))
+    return page, pages, page * REPLIES_PER_PAGE, min(count, (page + 1) * REPLIES_PER_PAGE)
+
+
 HOTKEY_OPTIONS = ['없음'] + [
     prefix + f'F{i}' for prefix in ('', 'Ctrl+', 'Alt+', 'Shift+', 'Ctrl+Shift+', 'Ctrl+Alt+')
     for i in range(1, 13)
@@ -162,7 +171,7 @@ def get_config():
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title('Handsfriend 연결 도우미 v0.9.4')
+        self.root.title('Handsfriend 연결 도우미 v0.9.5')
         self.root.geometry('760x790')
         self.root.resizable(True, True)
         self.root.minsize(680, 250)
@@ -251,24 +260,24 @@ class App:
         ttk.Checkbutton(header, text='전역 핫키 사용', variable=self.hotkeys_enabled,
                         command=self.toggle_hotkeys).pack(side='left')
         ttk.Label(header, textvariable=self.hotkey_status).pack(side='right')
-        viewport = ttk.Frame(quick)
-        viewport.pack(fill='x', pady=5)
-        self.reply_canvas = tk.Canvas(viewport, height=190, highlightthickness=0)
-        scroll = ttk.Scrollbar(viewport, orient='vertical', command=self.reply_canvas.yview)
-        scroll.pack(side='right', fill='y')
-        self.reply_canvas.pack(side='left', fill='both', expand=True)
-        self.reply_canvas.configure(yscrollcommand=scroll.set)
-        self.reply_frame = ttk.Frame(self.reply_canvas)
-        self.reply_window = self.reply_canvas.create_window((0, 0), window=self.reply_frame, anchor='nw')
-        self.reply_frame.bind('<Configure>', lambda e: self.reply_canvas.configure(
-            scrollregion=self.reply_canvas.bbox('all')))
-        self.reply_canvas.bind('<Configure>', lambda e: self.reply_canvas.itemconfigure(
-            self.reply_window, width=e.width))
-        for item in saved_replies:
-            self.add_preset(item['text'], item['hotkey'])
+        self.reply_page = 0
+        self.reply_frame = ttk.Frame(quick)
+        self.reply_frame.pack(fill='x', pady=5)
+        self.reply_page_label = tk.StringVar(value='')
+        self.reply_empty_label = ttk.Label(self.reply_frame, text='등록된 답장이 없습니다.')
         actions = ttk.Frame(quick)
         actions.pack(fill='x')
         ttk.Button(actions, text='+ 답장 추가', command=self.add_preset).pack(side='left')
+        nav = ttk.Frame(actions)
+        nav.pack(side='left', expand=True)
+        self.reply_prev = ttk.Button(nav, text='◀ 이전', width=8, command=lambda: self.move_reply_page(-1))
+        self.reply_prev.pack(side='left')
+        ttk.Label(nav, textvariable=self.reply_page_label, width=22, anchor='center').pack(side='left')
+        self.reply_next = ttk.Button(nav, text='다음 ▶', width=8, command=lambda: self.move_reply_page(1))
+        self.reply_next.pack(side='left')
+        for item in saved_replies:
+            self.add_preset(item['text'], item['hotkey'], refresh=False)
+        self.show_reply_page(0, resize=False)
         ttk.Button(actions, text='저장 / 핫키 적용', command=self.save_presets).pack(side='right')
         ttk.Label(quick, text='문구는 60자 이내 · 핫키 없음 선택 가능 · 변경 후 저장 / 적용',
                   foreground='gray').pack(anchor='w')
@@ -319,9 +328,8 @@ class App:
         height = min(required, screen_limit)
         self.root.geometry(f'{max(760, self.root.winfo_width())}x{height}')
 
-    def add_preset(self, text='', hotkey='없음'):
+    def add_preset(self, text='', hotkey='없음', refresh=True):
         frame = ttk.Frame(self.reply_frame)
-        frame.pack(fill='x', pady=2)
         row = {'frame': frame, 'text': tk.StringVar(value=text),
                'hotkey': tk.StringVar(value=hotkey), 'state': tk.StringVar(value='미적용')}
         row['number'] = ttk.Label(frame, width=4)
@@ -336,6 +344,27 @@ class App:
                    command=lambda: self.remove_preset(row)).pack(side='left', padx=2)
         self.preset_rows.append(row)
         self.renumber_presets()
+        if refresh:
+            self.show_reply_page((len(self.preset_rows)-1) // REPLIES_PER_PAGE)
+
+    def show_reply_page(self, page, resize=True):
+        current, pages, start, end = reply_page_bounds(len(self.preset_rows), page)
+        self.reply_page = current
+        self.reply_empty_label.pack_forget()
+        for row in self.preset_rows:
+            row['frame'].pack_forget()
+        for row in self.preset_rows[start:end]:
+            row['frame'].pack(fill='x', pady=2)
+        if not self.preset_rows:
+            self.reply_empty_label.pack(anchor='w', pady=6)
+        self.reply_page_label.set(f'{current+1} / {pages} 페이지 · 총 {len(self.preset_rows)}개')
+        self.reply_prev.configure(state='normal' if current > 0 else 'disabled')
+        self.reply_next.configure(state='normal' if current < pages-1 else 'disabled')
+        if resize:
+            self.root.after_idle(self.fit_window_height)
+
+    def move_reply_page(self, delta):
+        self.show_reply_page(self.reply_page + delta)
 
     def renumber_presets(self):
         for idx, row in enumerate(self.preset_rows, 1):
@@ -345,6 +374,7 @@ class App:
         self.preset_rows.remove(row)
         row['frame'].destroy()
         self.renumber_presets()
+        self.show_reply_page(self.reply_page)
         # Old assignments must not target a deleted or shifted row.
         self.hotkey_generation += 1
         self.applied_replies = []
