@@ -395,10 +395,18 @@ class App:
                     if page.is_closed():
                         self.ui('탭이 닫혔습니다. 다시 연결해 주세요.', ready=False, auto=False)
                         return
-                    # Preset delivery also works while automatic matchmaking is stopped.
-                    if not auto and not pending:
-                        time.sleep(0.3)
-                        continue
+                    # Keep observing connection state even when auto matchmaking is off.
+                    # Otherwise quick replies cannot work during manual conversations.
+                    if not auto and phase != 'chatting':
+                        try:
+                            if visible(page.get_by_text('상대와 연결됨', exact=False)):
+                                phase = 'chatting'
+                                session += 1
+                                pending = None
+                            else:
+                                phase = 'unknown'
+                        except Exception:
+                            phase = 'unknown'
                     now = time.monotonic()
                     try:
                         if pending:
@@ -421,6 +429,10 @@ class App:
                                     self.ui('예약 전송 취소됨 · 입력창 상태 확인 실패')
                                 pending = None
                         if not auto:
+                            # Do not initiate matchmaking; continue to monitor an existing chat.
+                            if not visible(page.get_by_text('상대와 연결됨', exact=False)):
+                                phase = 'unknown'
+                                pending = None
                             time.sleep(0.3)
                             continue
                         setup = page.get_by_role('button', name='설정하고 시작하기', exact=True)
