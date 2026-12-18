@@ -423,11 +423,21 @@ class App:
                                         next_msg += 1
                                         next_due = now + float(active_sequence[next_msg]['delay']) if next_msg < len(active_sequence) else None
                                 else:
-                                    if kind == 'greeting':
-                                        greeting_cancelled = True
-                                        next_due = None
-                                    self.ui('예약 전송 취소됨 · 입력창 상태 확인 실패')
-                                pending = None
+                                    # Background tabs can reject Playwright's actionability checks.
+                                    # Retry briefly while the same text and chat session remain valid.
+                                    attempts = pending.get('attempts', 0) + 1
+                                    if attempts <= 5 and self.input_text(page) == pending['text']:
+                                        pending['attempts'] = attempts
+                                        pending['due'] = time.monotonic() + 0.8
+                                        self.ui(f'전송 버튼 재확인 중 ({attempts}/5)')
+                                    else:
+                                        if kind == 'greeting':
+                                            greeting_cancelled = True
+                                            next_due = None
+                                        pending = None
+                                        self.ui('예약 전송 실패 · 전송 버튼 상태를 확인해 주세요')
+                                if pending and pending.get('due', 0) <= now:
+                                    pending = None
                         if not auto:
                             # Do not initiate matchmaking; continue to monitor an existing chat.
                             if not visible(page.get_by_text('상대와 연결됨', exact=False)):
@@ -581,15 +591,18 @@ class App:
 
     @staticmethod
     def click_send_if_matching(page, text):
+        # Use an atomic DOM-side check/click so the Chrome tab need not be focused.
+        # Never click when the button says '종료' (end conversation).
         try:
-            inp = page.locator('#chat_field')
-            btn = page.locator('#send_btn')
-            if inp.input_value(timeout=800) != text or not visible(btn):
-                return False
-            if btn.inner_text(timeout=800).strip() != '전송':
-                return False
-            btn.click(timeout=1500)
-            return True
+            return bool(page.evaluate("""expected => {
+                const input = document.querySelector('#chat_field');
+                const button = document.querySelector('#send_btn');
+                if (!input || !button || input.value !== expected) return false;
+                if (!document.body.contains(input) || !document.body.contains(button)) return false;
+                if (button.disabled || button.textContent.trim() !== '전송') return false;
+                button.click();
+                return true;
+            }""", text))
         except Exception:
             return False
 
