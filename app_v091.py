@@ -80,7 +80,8 @@ class App:
         self.root = root
         self.root.title('Handsfriend 연결 도우미 v0.9.1')
         self.root.geometry('620x790')
-        self.root.minsize(510, 520)
+        self.root.resizable(True, True)
+        self.root.minsize(510, 250)
         self.commands = queue.Queue()
         self.thread = None
         self.closed = False
@@ -143,11 +144,12 @@ class App:
         self.install_hotkeys()
         ttk.Label(root, text='프로필·CAPTCHA는 직접 완료하세요. 실제 대화와 종료는 직접 진행합니다.\n사이트 이용규칙을 확인하고 과도한 반복 전송은 피하세요.', foreground='gray', justify='center').pack(pady=(0, 12))
         root.protocol('WM_DELETE_WINDOW', self.close)
+        root.after_idle(self.fit_window_height)
 
     def collapsible_section(self, parent, title, expandable=False):
         """A section whose contents can be hidden without losing widget values."""
         outer = ttk.Frame(parent)
-        outer.pack(fill='both' if expandable else 'x', expand=expandable, padx=12, pady=(0, 8))
+        outer.pack(fill='x', padx=12, pady=(0, 8))
         header = ttk.Frame(outer)
         header.pack(fill='x')
         body = ttk.Frame(outer, padding=(10, 8, 10, 8))
@@ -158,15 +160,27 @@ class App:
                 body.pack_forget()
                 expanded.set(False)
                 toggle_btn.configure(text='▶  ' + title)
+                self.root.after_idle(self.fit_window_height)
             else:
-                body.pack(fill='both' if expandable else 'x', expand=expandable)
+                body.pack(fill='x')
                 expanded.set(True)
                 toggle_btn.configure(text='▼  ' + title)
+                self.root.after_idle(self.fit_window_height)
 
         toggle_btn = ttk.Button(header, text='▼  ' + title, command=toggle)
         toggle_btn.pack(fill='x')
-        body.pack(fill='both' if expandable else 'x', expand=expandable)
+        body.pack(fill='x')
         return body
+
+    def fit_window_height(self):
+        """Resize to the visible sections, avoiding an empty expanding center."""
+        if self.closed:
+            return
+        self.root.update_idletasks()
+        required = max(250, self.root.winfo_reqheight())
+        screen_limit = max(300, self.root.winfo_screenheight() - 100)
+        height = min(required, screen_limit)
+        self.root.geometry(f'{max(620, self.root.winfo_width())}x{height}')
 
     def save_presets(self):
         texts = [v.get().strip() for v in self.presets]
