@@ -1,4 +1,4 @@
-name: Build Handsfriend Helper Windows EXE
+name: Build Handsfriend Helper Windows EXE and source
 on:
   workflow_dispatch:
   push:
