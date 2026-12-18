@@ -1,0 +1,11 @@
+build/
+dist/
+__pycache__/
+*.pyc
+*.spec
+*.exe
+app_v08.py
+build_v08.bat
+chrome-profile/
+settings*.json
+.env
