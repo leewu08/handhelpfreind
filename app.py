@@ -60,7 +60,7 @@ def parse_hotkey(value):
 TONES = {'짧은 삑': [(880, 100)], '두 번': [(660, 100), (880, 130)],
          '높은 음': [(1200, 160)], '낮은 음': [(480, 180)]}
 SOUND_DEFAULTS = {'hotkey_enabled': True, 'chat_enabled': True,
-                  'hotkey_tone': '짧은 삑', 'chat_tone': '두 번', 'greeting_enabled': True, 'greeting_tone': '높은 음'}
+                  'hotkey_tone': '짧은 삑', 'chat_tone': '두 번', 'greeting_enabled': True, 'greeting_tone': '높은 음', 'filter_enabled': True, 'filter_tone': '낮은 음'}
 
 
 def load_sounds(path=None):
@@ -69,10 +69,10 @@ def load_sounds(path=None):
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
         if isinstance(data, dict):
-            for name in ('hotkey_enabled', 'chat_enabled', 'greeting_enabled'):
+            for name in ('hotkey_enabled', 'chat_enabled', 'greeting_enabled', 'filter_enabled'):
                 if isinstance(data.get(name), bool):
                     cfg[name] = data[name]
-            for name in ('hotkey_tone', 'chat_tone', 'greeting_tone'):
+            for name in ('hotkey_tone', 'chat_tone', 'greeting_tone', 'filter_tone'):
                 if data.get(name) in TONES:
                     cfg[name] = data[name]
     except (OSError, ValueError, TypeError):
@@ -263,6 +263,8 @@ class App:
         self.chat_tone = tk.StringVar(value=sounds['chat_tone'])
         self.greeting_sound = tk.BooleanVar(value=sounds['greeting_enabled'])
         self.greeting_tone = tk.StringVar(value=sounds['greeting_tone'])
+        self.filter_sound = tk.BooleanVar(value=sounds['filter_enabled'])
+        self.filter_tone = tk.StringVar(value=sounds['filter_tone'])
         self.sound_events = queue.Queue()
         self.sound_worker = SoundWorker() if os.name == 'nt' else None
         if self.sound_worker:
@@ -354,6 +356,7 @@ class App:
             ('핫키 감지음', self.hotkey_sound, self.hotkey_tone),
             ('새 채팅 알림음', self.chat_sound, self.chat_tone),
             ('시작 멘트 종료음', self.greeting_sound, self.greeting_tone),
+            ('필터 스킵 알림음', self.filter_sound, self.filter_tone),
         )):
             soundbar.columnconfigure(col, weight=1, uniform='sound')
             group = ttk.Frame(soundbar)
@@ -464,7 +467,8 @@ class App:
     def save_sounds(self):
         config = {'hotkey_enabled': self.hotkey_sound.get(), 'chat_enabled': self.chat_sound.get(),
                   'hotkey_tone': self.hotkey_tone.get(), 'chat_tone': self.chat_tone.get(),
-                   'greeting_enabled': self.greeting_sound.get(), 'greeting_tone': self.greeting_tone.get()}
+                   'greeting_enabled': self.greeting_sound.get(), 'greeting_tone': self.greeting_tone.get(),
+                   'filter_enabled': self.filter_sound.get(), 'filter_tone': self.filter_tone.get()}
         try:
             BASE.mkdir(parents=True, exist_ok=True)
             tmp = SOUNDS_FILE.with_suffix('.tmp')
@@ -590,6 +594,11 @@ class App:
         try:
             while True:
                 event = self.sound_events.get_nowait()
+                if event == 'filter_skip':
+                    self.last_event.set(f"{time.strftime('%H:%M:%S')} · 필터 불일치")
+                    if self.filter_sound.get():
+                        self.play_tone(self.filter_tone.get())
+                    continue
                 if event == 'greeting_end':
                     self.last_event.set(f"{time.strftime('%H:%M:%S')} · 시작 멘트 종료")
                     if self.greeting_sound.get():
@@ -941,7 +950,7 @@ class App:
                                         status = '새로운 상대 찾기 클릭'
                                     else:
                                         status = f'대화 종료 · 재연결까지 {max(0, wait):.1f}초'
-                                elif visible(connected):
+                                elif visible(connected) or visible(page.locator('.random-chat-peer-profile-copy strong')) or visible(page.locator('button.stage8-random-end-action')):
                                     if phase != 'chatting':
                                         phase = 'chatting'
                                         session += 1
@@ -952,6 +961,8 @@ class App:
                                         active_filter = dict(cfg)
                                         filter_decision = None if active_filter.get('filter_enabled') else 'allow'
                                         filter_deadline = now + 5.0
+                                        skip_attempts = 0
+                                        skip_retry_at = 0.0
                                         active_sequence = list(cfg.get('messages', [])) if cfg.get('auto_greeting') else []
                                         active_stop_on_reply = bool(cfg.get('stop_on_reply'))
                                         next_due = now + float(active_sequence[0]['delay']) if active_sequence else None
@@ -974,17 +985,22 @@ class App:
                                         if filter_decision == 'skip':
                                             greeting_cancelled = True
                                             next_due = None
-                                            if self.end_chat_if_safe(page):
-                                                status = '필터 불일치 / 비공개 · 대화 종료 후 재매칭'
-                                            else:
-                                                filter_decision = 'error'
-                                                status = '필터 스킵 실패 · 직접 확인 필요'
+                                            self.sound_events.put('filter_skip')
+                                            status = '필터 불일치 · 종료 준비'
                                         elif filter_decision == 'error':
                                             greeting_cancelled = True
                                             next_due = None
                                             status = '프로필 확인 오류 · 자동 인사 및 종료 중단'
                                         elif filter_decision is None:
                                             status = '상대 프로필 확인 중'
+                                    if filter_decision == 'skip' and now >= skip_retry_at and skip_attempts < 5:
+                                        skip_attempts += 1
+                                        skip_retry_at = now + 1.0
+                                        if self.end_chat_if_safe(page):
+                                            skip_attempts = 5
+                                            status = '필터 불일치 · 종료 확인 클릭 완료'
+                                        else:
+                                            status = '필터 스킵 재시도' if skip_attempts < 5 else '필터 스킵 실패 · 직접 확인 필요'
                                     if filter_decision == 'allow' and active_sequence and not greeting_cancelled and next_msg == 0 and next_due is not None:
                                         greeting_notice = True
                                     if filter_decision == 'allow' and active_stop_on_reply and self.inbound_count(page) > seen_inbound:
@@ -1076,16 +1092,16 @@ class App:
 
     @staticmethod
     def end_chat_if_safe(page):
-        """Never click a send button, and never discard a manually typed message."""
+        """Click only the site's two explicit end-chat controls."""
         try:
-            return bool(page.evaluate("""() => {
-                const input = document.querySelector('#chat_field');
-                const button = Array.from(document.querySelectorAll('#send_btn')).find(b => b.textContent.trim() === '종료' && b.getClientRects().length);
-                if (!input || !button || input.value.trim()) return false;
-                if (button.disabled || button.textContent.trim() !== '종료') return false;
-                button.click();
-                return true;
-            }"""))
+            if page.locator('#chat_field').input_value(timeout=500).strip():
+                return False
+            confirm = page.locator('button.stage8-random-end-confirming:visible')
+            if not visible(confirm):
+                first = page.locator('button.stage8-random-end-action:not(.stage8-random-end-confirming):visible')
+                first.first.click(timeout=1000)
+            confirm.first.click(timeout=3000)
+            return True
         except Exception:
             return False
 
