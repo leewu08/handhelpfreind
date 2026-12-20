@@ -412,7 +412,7 @@ class App:
         ttk.Entry(window_line, textvariable=self.keyword_reply_window, width=6).pack(side='left')
         self.keyword_frame = ttk.Frame(kw)
         self.keyword_frame.pack(fill='x')
-        ttk.Label(kw, text='트리거 / 답변 (각각 쉼표 구분) / 대기 초').pack(anchor='w')
+        ttk.Label(kw, text='트리거 / 답변 (쉼표 랜덤, > 연속) / 대기 초').pack(anchor='w')
         ttk.Button(kw, text='+ 자동 답변', command=lambda: self.add_keyword_row(True)).pack(anchor='w')
         for rule in config.get('keyword_replies', []):
             self.add_keyword_row(True, rule['keyword'], rule['reply'], rule['delay'], rule.get('alarm', False))
@@ -1045,6 +1045,10 @@ class App:
                                 kind = pending['kind']
                                 if self.click_send_if_matching(page, pending['text']):
                                     self.ui('빠른 답장 전송 완료' if kind == 'preset' else '시작 인사 전송 완료')
+                                    if pending.get('followups') and auto and phase == 'chatting':
+                                        remaining = pending['followups']
+                                        keyword_queue.append((time.monotonic() + varied_delay(typing_delay(remaining[0]), cfg, 'typing'), remaining))
+                                        keyword_queue.sort(key=lambda item: item[0])
                                     if kind == 'greeting':
                                         next_msg += 1
                                         if next_msg >= len(active_sequence) and greeting_notice:
@@ -1197,16 +1201,18 @@ class App:
                                                             keyword_replied.add(key)
                                                             if rule.get('alarm'):
                                                                 self.sound_events.put('keyword_reply_alarm')
-                                                            answers = [v.strip()[:60] for v in rule['reply'].split(',') if v.strip()]
+                                                            answers = [[part.strip()[:60] for part in v.split('>') if part.strip()] for v in rule['reply'].split(',') if v.strip()]
+                                                            answers = [v for v in answers if v]
                                                             if answers:
                                                                 keyword_queue.append((now + varied_delay(rule['delay'], active_filter, 'reply'), random.choice(answers)))
                                                                 keyword_queue.sort(key=lambda item: item[0])
                                                         break
                                             if keyword_queue and pending is None and now >= keyword_queue[0][0]:
-                                                _, answer = keyword_queue[0]
+                                                _, sequence = keyword_queue[0]
+                                                answer = sequence[0]
                                                 if self.fill_message(page, answer):
                                                     keyword_queue.pop(0)
-                                                    pending = {'text': answer, 'due': now, 'kind': 'preset', 'session': session}
+                                                    pending = {'text': answer, 'due': now, 'kind': 'preset', 'session': session, 'followups': sequence[1:]}
                                         except Exception:
                                             pass
                                     if filter_decision == 'allow' and active_sequence and not greeting_cancelled and next_msg == 0 and next_due is not None:
