@@ -682,9 +682,11 @@ class App:
     def auto_reply_width(self, event):
         if event.widget is not self.root or not hasattr(self, 'preset_rows'):
             return
-        compact = event.width < 900
-        if compact != self.reply_compact:
+        compact = event.width < 1050
+        columns = 1 if event.width < 520 else 2
+        if compact != self.reply_compact or columns != getattr(self, 'reply_columns', 2):
             self.reply_compact = compact
+            self.reply_columns = columns
             self.reply_width_button.configure(text='폭 확장 ▶' if compact else '◀ 폭 축소')
             self.layout_replies(resize=False)
 
@@ -704,6 +706,8 @@ class App:
                     entry.configure(width=([6, 8, 4] if self.reply_compact else [12, 20, 5])[i])
 
     def layout_replies(self, resize=True):
+        columns = getattr(self, 'reply_columns', 2)
+        self.reply_frame.columnconfigure(1, weight=1 if columns == 2 else 0, uniform='replies' if columns == 2 else '')
         for idx, row in enumerate(self.preset_rows):
             if self.reply_compact:
                 row['key_widget'].grid_remove()
@@ -713,7 +717,7 @@ class App:
                 row['key_widget'].grid(row=0, column=0, padx=(0, 2))
                 row['state_widget'].grid(row=0, column=2)
                 row['entry_widget'].configure(width=12)
-            row['frame'].grid(row=idx//2, column=idx%2, sticky='ew', padx=3, pady=2)
+            row['frame'].grid(row=idx//columns, column=idx%columns, sticky='ew', padx=3, pady=2)
         if resize:
             self.root.after_idle(self.fit_window_height)
 
