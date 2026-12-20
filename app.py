@@ -25,6 +25,7 @@ PRESETS_FILE = BASE / 'quick_replies.json'
 SOUNDS_FILE = BASE / 'sounds.json'
 DEFAULTS = {
     'reconnect_delay': 2,
+    'filter_skip_delay': 2,
     'auto_greeting': True,
     'stop_on_reply': True,
     'filter_enabled': False,
@@ -238,6 +239,7 @@ class App:
         self.launching = False
         config = get_config()
         self.status = tk.StringVar(value='Chrome 연결을 눌러주세요')
+        self.filter_skip_delay = tk.StringVar(value=str(config.get('filter_skip_delay', 2)))
         self.reconnect = tk.StringVar(value=str(config.get('reconnect_delay', 2)))
         self.greeting = tk.BooleanVar(value=bool(config.get('auto_greeting', True)))
         self.stop_on_reply = tk.BooleanVar(value=bool(config.get('stop_on_reply', True)))
@@ -328,6 +330,8 @@ class App:
         ttk.Label(private, text='비공개:').pack(side='left')
         ttk.Radiobutton(private, text='스킵', variable=self.private_policy, value='skip').pack(side='left')
         ttk.Radiobutton(private, text='허용', variable=self.private_policy, value='allow').pack(side='left')
+        ttk.Label(private, text='매칭 후 스킵 대기(초):').pack(side='left', padx=(8, 2))
+        ttk.Entry(private, textvariable=self.filter_skip_delay, width=6).pack(side='left')
         ttk.Button(private, text='저장', command=self.save_settings).pack(side='right')
 
         holder = self.collapsible_section(self.content, '시작 메시지 설정', initially_open=False)
@@ -370,6 +374,9 @@ class App:
                        command=lambda v=tone_var: self.play_tone(v.get())).pack(side='left')
         self.last_event = tk.StringVar(value='감지 기록 없음')
         ttk.Label(quick, textvariable=self.last_event, foreground='gray').pack(anchor='w')
+        self.reply_compact = False
+        self.reply_width_button = ttk.Button(quick, text='◀ 폭 축소', command=self.toggle_reply_width)
+        self.reply_width_button.pack(anchor='e')
         self.reply_frame = ttk.Frame(quick)
         self.reply_frame.pack(fill='x', pady=3)
         for col in (0, 1):
@@ -445,10 +452,12 @@ class App:
         frame = ttk.Frame(self.reply_frame)
         row = {'frame': frame, 'text': tk.StringVar(value=text),
                'hotkey': tk.StringVar(value=hotkey), 'state': tk.StringVar(value='–')}
-        ttk.Combobox(frame, textvariable=row['hotkey'], values=HOTKEY_OPTIONS, width=12,
-                     state='readonly').pack(side='left', padx=(0, 2))
-        ttk.Entry(frame, textvariable=row['text'], width=12).pack(side='left', fill='x', expand=True, padx=2)
-        ttk.Label(frame, textvariable=row['state'], width=4).pack(side='left')
+        row['key_widget'] = ttk.Combobox(frame, textvariable=row['hotkey'], values=HOTKEY_OPTIONS, width=12, state='readonly')
+        row['entry_widget'] = ttk.Entry(frame, textvariable=row['text'], width=12)
+        row['state_widget'] = ttk.Label(frame, textvariable=row['state'], width=4)
+        row['key_widget'].pack(side='left', padx=(0, 2))
+        row['entry_widget'].pack(side='left', fill='x', expand=True, padx=2)
+        row['state_widget'].pack(side='left')
         ttk.Button(frame, text='전송', width=4,
                    command=lambda: self.send_preset_text(row['text'].get())).pack(side='left', padx=1)
         ttk.Button(frame, text='×', width=2,
@@ -458,8 +467,26 @@ class App:
             self.layout_replies()
             self.root.after_idle(lambda: self.canvas.yview_moveto(1.0))
 
+    def toggle_reply_width(self):
+        self.reply_compact = not self.reply_compact
+        self.reply_width_button.configure(text='폭 확장 ▶' if self.reply_compact else '◀ 폭 축소')
+        if self.reply_compact:
+            self.reply_full_width = self.root.winfo_width()
+        width = min(620 if self.reply_compact else getattr(self, 'reply_full_width', 1120), self.root.winfo_screenwidth()-40)
+        self.root.minsize(min(480 if self.reply_compact else 900, self.root.winfo_screenwidth()-40), 250)
+        self.root.geometry(f'{width}x{self.root.winfo_height()}')
+        self.layout_replies()
+
     def layout_replies(self, resize=True):
         for idx, row in enumerate(self.preset_rows):
+            if self.reply_compact:
+                row['key_widget'].pack_forget()
+                row['state_widget'].pack_forget()
+                row['entry_widget'].configure(width=8)
+            else:
+                row['key_widget'].pack(side='left', before=row['entry_widget'], padx=(0, 2))
+                row['state_widget'].pack(side='left', after=row['entry_widget'])
+                row['entry_widget'].configure(width=12)
             row['frame'].grid(row=idx//2, column=idx%2, sticky='ew', padx=3, pady=2)
         if resize:
             self.root.after_idle(self.fit_window_height)
@@ -672,7 +699,10 @@ class App:
                     messages.append({'text': values[0], 'alternatives': values[1:], 'delay': delay})
             if self.greeting.get() and not messages:
                 raise ValueError()
-            return {'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
+            skip_delay = float(self.filter_skip_delay.get())
+            if not 0 <= skip_delay <= 300:
+                raise ValueError()
+            return {'filter_skip_delay': skip_delay, 'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
                     'stop_on_reply': self.stop_on_reply.get(), 'messages': messages,
                     'filter_enabled': self.filter_enabled.get(),
                     'allowed_ages': [a for a, v in self.age_vars.items() if v.get()],
@@ -993,7 +1023,9 @@ class App:
                                             status = '프로필 확인 오류 · 자동 인사 및 종료 중단'
                                         elif filter_decision is None:
                                             status = '상대 프로필 확인 중'
-                                    if filter_decision == 'skip' and now >= skip_retry_at and skip_attempts < 5:
+                                    if filter_decision == 'skip' and now - connected_since < float(active_filter.get('filter_skip_delay', 2)):
+                                        status = f'필터 불일치 · 종료까지 {max(0, float(active_filter.get("filter_skip_delay", 2)) - (now - connected_since)):.1f}초'
+                                    elif filter_decision == 'skip' and now >= skip_retry_at and skip_attempts < 5:
                                         skip_attempts += 1
                                         skip_retry_at = now + 1.0
                                         if self.end_chat_if_safe(page):
