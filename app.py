@@ -400,7 +400,7 @@ class App:
         ttk.Label(kw, text='트리거 (쉼표로 구분) / 답변 / 대기 초').pack(anchor='w')
         ttk.Button(kw, text='+ 자동 답변', command=lambda: self.add_keyword_row(True)).pack(anchor='w')
         for rule in config.get('keyword_replies', []):
-            self.add_keyword_row(True, rule['keyword'], rule['reply'], rule['delay'])
+            self.add_keyword_row(True, rule['keyword'], rule['reply'], rule['delay'], rule.get('alarm', False))
         ttk.Button(kw, text='저장', command=self.save_settings).pack(anchor='e')
         holder = self.collapsible_section(self.content, '시작 메시지 설정', initially_open=False)
         self.msg_frame = ttk.Frame(holder)
@@ -440,19 +440,21 @@ class App:
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.after_idle(self.fit_window_height)
 
-    def add_keyword_row(self, reply, word='', answer='', delay=2):
+    def add_keyword_row(self, reply, word='', answer='', delay=2, alarm=False):
         rows = self.keyword_rows if reply else self.exit_rows
         frame = ttk.Frame(self.keyword_frame if reply else self.exit_frame)
         frame.pack(fill='x')
         key = tk.StringVar(value=word)
         val = tk.StringVar(value=answer)
         wait = tk.StringVar(value=str(delay))
-        row = (key, val, wait)
+        alarm_var = tk.BooleanVar(value=alarm)
+        row = (key, val, wait, alarm_var)
         rows.append(row)
         ttk.Entry(frame, textvariable=key, width=6 if getattr(self, 'reply_compact', False) else 12).pack(side='left', fill='x', expand=True)
         if reply:
             ttk.Entry(frame, textvariable=val, width=8 if getattr(self, 'reply_compact', False) else 20).pack(side='left', fill='x', expand=True)
             ttk.Entry(frame, textvariable=wait, width=5).pack(side='left')
+            ttk.Checkbutton(frame, text='알람', variable=alarm_var).pack(side='left')
         def remove():
             rows.remove(row)
             frame.destroy()
@@ -691,6 +693,10 @@ class App:
         try:
             while True:
                 event = self.sound_events.get_nowait()
+                if event == 'keyword_reply_alarm':
+                    self.last_event.set(f"{time.strftime('%H:%M:%S')} · 자동 답변 키워드 감지")
+                    self.play_tone('높은 음')
+                    continue
                 if event == 'keyword_skip':
                     self.last_event.set(f"{time.strftime('%H:%M:%S')} · 극혐 키워드 감지")
                     if self.keyword_sound.get():
@@ -788,9 +794,9 @@ class App:
                     'allowed_ages': [a for a, v in self.age_vars.items() if v.get()],
                     'allowed_genders': [g for g, v in self.gender_vars.items() if v.get()],
                     'private_policy': self.private_policy.get(),
-                    'exit_keyword_delay': keyword_delay, 'exit_keywords_enabled': self.exit_keywords_enabled.get(), 'exit_keywords': ','.join(k.get().strip() for k, _, _ in self.exit_rows if k.get().strip()),
+                    'exit_keyword_delay': keyword_delay, 'exit_keywords_enabled': self.exit_keywords_enabled.get(), 'exit_keywords': ','.join(k.get().strip() for k, _, _, _ in self.exit_rows if k.get().strip()),
                     'exit_window_enabled': self.exit_window_enabled.get(), 'exit_window': exit_window, 'reply_window_enabled': self.reply_window_enabled.get(), 'keyword_reply_window': reply_window, 'keyword_reply_enabled': self.keyword_reply_enabled.get(),
-                    'keyword_replies': [{'keyword': k.get().strip(), 'reply': v.get().strip()[:60], 'delay': max(0, min(300, float(d.get())))} for k,v,d in self.keyword_rows if k.get().strip() and v.get().strip()]}
+                    'keyword_replies': [{'keyword': k.get().strip(), 'reply': v.get().strip()[:60], 'delay': max(0, min(300, float(d.get()))), 'alarm': a.get()} for k,v,d,a in self.keyword_rows if k.get().strip() and (v.get().strip() or a.get())]}
         except (ValueError, tk.TclError):
             messagebox.showerror('설정 오류', '대기시간은 0~300초 숫자로 입력하고, 자동 인사 사용 시 메시지를 1개 이상 입력하세요.')
             return None
@@ -1169,7 +1175,10 @@ class App:
                                                     if triggers and any(k in body.casefold() for k in triggers):
                                                         if key not in keyword_replied:
                                                             keyword_replied.add(key)
-                                                            keyword_queue.append((now + rule['delay'], rule['reply']))
+                                                            if rule.get('alarm'):
+                                                                self.sound_events.put('keyword_reply_alarm')
+                                                            if rule['reply']:
+                                                                keyword_queue.append((now + rule['delay'], rule['reply']))
                                                         break
                                             if keyword_queue and pending is None and now >= keyword_queue[0][0]:
                                                 _, answer = keyword_queue[0]
