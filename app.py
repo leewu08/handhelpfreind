@@ -33,6 +33,7 @@ DEFAULTS = {
     'allowed_genders': ['남성', '여성'],
     'private_policy': 'skip',
     'exit_keywords_enabled': False,
+    'exit_keyword_delay': 2,
     'exit_keywords': '',
     'messages': [
         {'text': '안녕하세요', 'delay': 3},
@@ -63,7 +64,7 @@ def parse_hotkey(value):
 TONES = {'짧은 삑': [(880, 100)], '두 번': [(660, 100), (880, 130)],
          '높은 음': [(1200, 160)], '낮은 음': [(480, 180)]}
 SOUND_DEFAULTS = {'hotkey_enabled': True, 'chat_enabled': True,
-                  'hotkey_tone': '짧은 삑', 'chat_tone': '두 번', 'greeting_enabled': True, 'greeting_tone': '높은 음', 'filter_enabled': True, 'filter_tone': '낮은 음'}
+                  'hotkey_tone': '짧은 삑', 'chat_tone': '두 번', 'greeting_enabled': True, 'greeting_tone': '높은 음', 'filter_enabled': True, 'filter_tone': '낮은 음', 'keyword_enabled': True, 'keyword_tone': '두 번'}
 
 
 def load_sounds(path=None):
@@ -72,10 +73,10 @@ def load_sounds(path=None):
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
         if isinstance(data, dict):
-            for name in ('hotkey_enabled', 'chat_enabled', 'greeting_enabled', 'filter_enabled'):
+            for name in ('hotkey_enabled', 'chat_enabled', 'greeting_enabled', 'filter_enabled', 'keyword_enabled'):
                 if isinstance(data.get(name), bool):
                     cfg[name] = data[name]
-            for name in ('hotkey_tone', 'chat_tone', 'greeting_tone', 'filter_tone'):
+            for name in ('hotkey_tone', 'chat_tone', 'greeting_tone', 'filter_tone', 'keyword_tone'):
                 if data.get(name) in TONES:
                     cfg[name] = data[name]
     except (OSError, ValueError, TypeError):
@@ -249,6 +250,7 @@ class App:
         self.age_options = ['19세 이하', '20~24세', '25~34세', '35~44세', '45세 이상']
         self.age_vars = {a: tk.BooleanVar(value=a in config.get('allowed_ages', self.age_options)) for a in self.age_options}
         self.gender_vars = {g: tk.BooleanVar(value=g in config.get('allowed_genders', ['남성', '여성'])) for g in ('남성', '여성')}
+        self.exit_keyword_delay = tk.StringVar(value=str(config.get('exit_keyword_delay', 2)))
         self.exit_keywords_enabled = tk.BooleanVar(value=bool(config.get('exit_keywords_enabled', False)))
         self.keyword_reply_enabled = tk.BooleanVar(value=config.get('keyword_reply_enabled', False))
         self.exit_rows = []
@@ -271,6 +273,8 @@ class App:
         self.chat_tone = tk.StringVar(value=sounds['chat_tone'])
         self.greeting_sound = tk.BooleanVar(value=sounds['greeting_enabled'])
         self.greeting_tone = tk.StringVar(value=sounds['greeting_tone'])
+        self.keyword_sound = tk.BooleanVar(value=sounds['keyword_enabled'])
+        self.keyword_tone = tk.StringVar(value=sounds['keyword_tone'])
         self.filter_sound = tk.BooleanVar(value=sounds['filter_enabled'])
         self.filter_tone = tk.StringVar(value=sounds['filter_tone'])
         self.sound_events = queue.Queue()
@@ -367,7 +371,12 @@ class App:
         ttk.Button(private, text='저장', command=self.save_settings).pack(side='right')
 
         kw = self.collapsible_section(self.content, '키워드 자동화', initially_open=False)
-        ttk.Checkbutton(kw, text='극혐 키워드 종료 (2초 후)', variable=self.exit_keywords_enabled).pack(anchor='w')
+        ttk.Checkbutton(kw, text='극혐 키워드 종료', variable=self.exit_keywords_enabled).pack(anchor='w')
+        delay_line = ttk.Frame(kw)
+        delay_line.pack(fill='x')
+        ttk.Label(delay_line, text='종료 대기(초)').pack(side='left')
+        ttk.Entry(delay_line, textvariable=self.exit_keyword_delay, width=6).pack(side='left')
+        ttk.Checkbutton(kw, text='극혐 키워드 알림음', variable=self.keyword_sound, command=self.save_sounds).pack(anchor='w')
         self.exit_frame = ttk.Frame(kw)
         self.exit_frame.pack(fill='x')
         ttk.Button(kw, text='+ 종료 키워드', command=lambda: self.add_keyword_row(False)).pack(anchor='w')
@@ -539,7 +548,7 @@ class App:
         config = {'hotkey_enabled': self.hotkey_sound.get(), 'chat_enabled': self.chat_sound.get(),
                   'hotkey_tone': self.hotkey_tone.get(), 'chat_tone': self.chat_tone.get(),
                    'greeting_enabled': self.greeting_sound.get(), 'greeting_tone': self.greeting_tone.get(),
-                   'filter_enabled': self.filter_sound.get(), 'filter_tone': self.filter_tone.get()}
+                   'filter_enabled': self.filter_sound.get(), 'filter_tone': self.filter_tone.get(), 'keyword_enabled': self.keyword_sound.get(), 'keyword_tone': self.keyword_tone.get()}
         try:
             BASE.mkdir(parents=True, exist_ok=True)
             tmp = SOUNDS_FILE.with_suffix('.tmp')
@@ -665,6 +674,11 @@ class App:
         try:
             while True:
                 event = self.sound_events.get_nowait()
+                if event == 'keyword_skip':
+                    self.last_event.set(f"{time.strftime('%H:%M:%S')} · 극혐 키워드 감지")
+                    if self.keyword_sound.get():
+                        self.play_tone(self.keyword_tone.get())
+                    continue
                 if event == 'filter_skip':
                     self.last_event.set(f"{time.strftime('%H:%M:%S')} · 필터 불일치")
                     if self.filter_sound.get():
@@ -744,7 +758,8 @@ class App:
             if self.greeting.get() and not messages:
                 raise ValueError()
             skip_delay = float(self.filter_skip_delay.get())
-            if not 0 <= skip_delay <= 300:
+            keyword_delay = float(self.exit_keyword_delay.get())
+            if not 0 <= skip_delay <= 300 or not 0 <= keyword_delay <= 300:
                 raise ValueError()
             return {'filter_skip_delay': skip_delay, 'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
                     'stop_on_reply': self.stop_on_reply.get(), 'messages': messages,
@@ -752,7 +767,7 @@ class App:
                     'allowed_ages': [a for a, v in self.age_vars.items() if v.get()],
                     'allowed_genders': [g for g, v in self.gender_vars.items() if v.get()],
                     'private_policy': self.private_policy.get(),
-                    'exit_keywords_enabled': self.exit_keywords_enabled.get(), 'exit_keywords': ','.join(k.get().strip() for k, _, _ in self.exit_rows if k.get().strip()),
+                    'exit_keyword_delay': keyword_delay, 'exit_keywords_enabled': self.exit_keywords_enabled.get(), 'exit_keywords': ','.join(k.get().strip() for k, _, _ in self.exit_rows if k.get().strip()),
                     'keyword_reply_enabled': self.keyword_reply_enabled.get(),
                     'keyword_replies': [{'keyword': k.get().strip(), 'reply': v.get().strip()[:60], 'delay': max(0, min(300, float(d.get())))} for k,v,d in self.keyword_rows if k.get().strip() and v.get().strip()]}
         except (ValueError, tk.TclError):
@@ -1098,9 +1113,8 @@ class App:
                                             incoming = page.locator('[data-hf-chat-message][data-hf-chat-side="peer"] [data-hf-chat-bubble]').all_text_contents()
                                             if any(k in msg.casefold() for k in keywords for msg in incoming):
                                                 keyword_skip = True
-                                                skip_retry_at = now + 2.0
-                                                if filter_decision != 'skip':
-                                                    self.sound_events.put('filter_skip')
+                                                skip_retry_at = now + float(active_filter.get('exit_keyword_delay', 2))
+                                                self.sound_events.put('keyword_skip')
                                                 filter_decision = 'skip'
                                                 greeting_cancelled = True
                                                 next_due = None
