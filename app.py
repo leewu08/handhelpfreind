@@ -487,7 +487,7 @@ class App:
             ttk.Checkbutton(frame, text='알람', variable=alarm_var).pack(side='left')
         if not reply:
             bv, rv = tk.BooleanVar(value=block), tk.BooleanVar(value=report)
-            self.exit_actions[key] = (bv, rv)
+            self.exit_actions[id(key)] = (key, bv, rv)
             ttk.Checkbutton(frame, text='차단', variable=bv).pack(side='left')
             ttk.Checkbutton(frame, text='신고', variable=rv).pack(side='left')
         prefix = 'reply:' if reply else 'exit:'
@@ -500,7 +500,7 @@ class App:
         ttk.Label(frame, textvariable=count).pack(side='left')
         def remove():
             self.count_labels.remove(refresh)
-            self.exit_actions.pop(key, None)
+            self.exit_actions.pop(id(key), None)
             rows.remove(row)
             frame.destroy()
             self.root.after_idle(self.fit_window_height)
@@ -862,7 +862,7 @@ class App:
                 raise ValueError()
             errors = {k: float(v.get()) for k,v in self.delay_errors.items()}
             if any(not 0 <= v <= 300 for v in errors.values()): raise ValueError()
-            return {'exit_actions': {k.get().strip(): {'block': b.get(), 'report': r.get()} for k,(b,r) in self.exit_actions.items() if k.get().strip()}, 'delay_errors': errors, 'exit_keyword_groups': [k.get().strip() for k,_,_,_ in self.exit_rows if k.get().strip()], 'filter_skip_delay': skip_delay, 'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
+            return {'exit_actions': {k.get().strip(): {'block': b.get(), 'report': r.get()} for k,b,r in self.exit_actions.values() if k.get().strip()}, 'delay_errors': errors, 'exit_keyword_groups': [k.get().strip() for k,_,_,_ in self.exit_rows if k.get().strip()], 'filter_skip_delay': skip_delay, 'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
                     'stop_on_reply': self.stop_on_reply.get(), 'messages': messages,
                     'filter_enabled': self.filter_enabled.get(),
                     'allowed_ages': [a for a, v in self.age_vars.items() if v.get()],
