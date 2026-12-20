@@ -364,7 +364,7 @@ class App:
         ttk.Entry(private, textvariable=self.filter_skip_delay, width=6).pack(side='left')
         ttk.Button(private, text='저장', command=self.save_settings).pack(side='right')
 
-        ttk.Checkbutton(filters, text='극혐 키워드 즉시 종료', variable=self.exit_keywords_enabled).pack(anchor='w')
+        ttk.Checkbutton(filters, text='극혐 키워드 종료 (2초 후)', variable=self.exit_keywords_enabled).pack(anchor='w')
         ttk.Label(filters, text='키워드 (쉼표로 구분)').pack(anchor='w')
         ttk.Entry(filters, textvariable=self.exit_keywords).pack(fill='x')
         holder = self.collapsible_section(self.content, '시작 메시지 설정', initially_open=False)
@@ -1060,6 +1060,7 @@ class App:
                                             incoming = page.locator('[data-hf-chat-message][data-hf-chat-side="peer"] [data-hf-chat-bubble]').all_text_contents()
                                             if any(k in msg.casefold() for k in keywords for msg in incoming):
                                                 keyword_skip = True
+                                                skip_retry_at = now + 2.0
                                                 if filter_decision != 'skip':
                                                     self.sound_events.put('filter_skip')
                                                 filter_decision = 'skip'
