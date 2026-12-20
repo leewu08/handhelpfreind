@@ -429,6 +429,12 @@ class App:
                 self.add_row(str(m.get('text', '')), m.get('delay', 3), m.get('alternatives', [m.get('alternative', '')]))
         if not self.rows:
             self.add_row('', 3)
+        log_panel = self.collapsible_section(self.content, '트리거 로그', initially_open=False)
+        self.trigger_log = tk.Text(log_panel, height=8, width=30, wrap='word', state='disabled')
+        self.trigger_log.pack(fill='x', expand=True)
+        for tag, color in [('감지','#2563eb'), ('예약','#a16207'), ('전송','#15803d'), ('종료','#dc2626'), ('무시','#64748b')]:
+            self.trigger_log.tag_configure(tag, foreground=color)
+        ttk.Button(log_panel, text='로그 초기화', command=self.clear_trigger_log).pack(anchor='e')
         quick = self.collapsible_section(self.content, '빠른 답장')
         header = ttk.Frame(quick)
         header.pack(fill='x')
@@ -681,6 +687,14 @@ class App:
         self.commands.put(('preset', text))
         self.status.set('빠른 답장 요청 · 입력창 확인 중')
 
+    def clear_trigger_log(self):
+        self.trigger_log.configure(state='normal')
+        self.trigger_log.delete('1.0', 'end')
+        self.trigger_log.configure(state='disabled')
+
+    def log_trigger(self, tag, message):
+        self.sound_events.put(('log', tag, message))
+
     def poll_hotkeys(self):
         if self.closed:
             return
@@ -708,6 +722,15 @@ class App:
         try:
             while True:
                 event = self.sound_events.get_nowait()
+                if isinstance(event, tuple) and event[0] == 'log':
+                    _, tag, message = event
+                    self.trigger_log.configure(state='normal')
+                    self.trigger_log.insert('end', f'{time.strftime("%H:%M:%S")} [{tag}] {message}\n', tag)
+                    if int(self.trigger_log.index('end-1c').split('.')[0]) > 201:
+                        self.trigger_log.delete('1.0', '2.0')
+                    self.trigger_log.see('end')
+                    self.trigger_log.configure(state='disabled')
+                    continue
                 if event == 'keyword_reply_alarm':
                     self.last_event.set(f"{time.strftime('%H:%M:%S')} · 자동 답변 키워드 감지")
                     self.play_tone('높은 음')
@@ -1045,10 +1068,11 @@ class App:
                                 kind = pending['kind']
                                 if self.click_send_if_matching(page, pending['text']):
                                     self.ui('빠른 답장 전송 완료' if kind == 'preset' else '시작 인사 전송 완료')
+                                    self.log_trigger('전송', pending['text'])
                                     if pending.get('followups') and auto and phase == 'chatting':
                                         remaining = pending['followups']
-                                        keyword_queue.append((time.monotonic() + varied_delay(typing_delay(remaining[0]), cfg, 'typing'), remaining))
-                                        keyword_queue.sort(key=lambda item: item[0])
+                                        keyword_queue.insert(0, (varied_delay(typing_delay(remaining[0]), cfg, 'typing'), remaining))
+                                        keyword_due = None
                                     if kind == 'greeting':
                                         next_msg += 1
                                         if next_msg >= len(active_sequence) and greeting_notice:
@@ -1126,6 +1150,9 @@ class App:
                                         keyword_seen = set()
                                         keyword_replied = set()
                                         keyword_queue = []
+                                        keyword_due = None
+                                        greeting_remaining = None
+                                        self.log_trigger('감지', '새로운 상대 연결')
                                         keyword_skip = False
                                         skip_attempts = 0
                                         skip_retry_at = 0.0
@@ -1164,6 +1191,7 @@ class App:
                                         try:
                                             incoming = page.locator('[data-hf-chat-message][data-hf-chat-side="peer"] [data-hf-chat-bubble]').all_text_contents()
                                             if any(k in msg.casefold() for k in keywords for msg in incoming):
+                                                self.log_trigger('종료', '극혐 키워드: ' + ', '.join(k for k in keywords if any(k in msg.casefold() for msg in incoming)))
                                                 keyword_skip = True
                                                 skip_retry_at = now + varied_delay(active_filter.get('exit_keyword_delay', 2), active_filter, 'exit')
                                                 self.sound_events.put('keyword_skip')
@@ -1182,11 +1210,13 @@ class App:
                                         skip_retry_at = now + 1.0
                                         if self.end_chat_if_safe(page):
                                             skip_attempts = 5
+                                            self.log_trigger('종료', '대화 종료 확인 클릭 완료')
                                             status = '필터 불일치 · 종료 확인 클릭 완료'
                                         else:
                                             status = '필터 스킵 재시도' if skip_attempts < 5 else '필터 스킵 실패 · 직접 확인 필요'
                                     if active_filter.get('reply_window_enabled', True) and now - connected_since >= float(active_filter.get('keyword_reply_window', 60)):
                                         keyword_queue.clear()
+                                        keyword_due = None
                                     if filter_decision == 'allow' and active_filter.get('keyword_reply_enabled') and (not active_filter.get('reply_window_enabled', True) or now - connected_since < float(active_filter.get('keyword_reply_window', 60))):
                                         try:
                                             messages = page.locator('[data-hf-chat-message][data-hf-chat-side="peer"]').evaluate_all("els => els.map(e => [e.id + ':' + e.getAttribute('data-hf-chat-group-time'), e.querySelector('[data-hf-chat-bubble]')?.textContent || ''])")
@@ -1199,19 +1229,27 @@ class App:
                                                     if triggers and any(k in body.casefold() for k in triggers):
                                                         if key not in keyword_replied:
                                                             keyword_replied.add(key)
+                                                            self.log_trigger('감지', ', '.join(k for k in triggers if k in body.casefold()))
                                                             if rule.get('alarm'):
                                                                 self.sound_events.put('keyword_reply_alarm')
                                                             answers = [[part.strip()[:60] for part in v.split('>') if part.strip()] for v in rule['reply'].split(',') if v.strip()]
                                                             answers = [v for v in answers if v]
                                                             if answers:
-                                                                keyword_queue.append((now + varied_delay(rule['delay'], active_filter, 'reply'), random.choice(answers)))
-                                                                keyword_queue.sort(key=lambda item: item[0])
+                                                                selected = random.choice(answers)
+                                                                keyword_queue.append((varied_delay(rule['delay'], active_filter, 'reply'), selected))
+                                                                self.log_trigger('예약', ' → '.join(selected))
+                                                        else:
+                                                            self.log_trigger('무시', '이미 발동: ' + ', '.join(triggers))
                                                         break
-                                            if keyword_queue and pending is None and now >= keyword_queue[0][0]:
+                                            if keyword_queue and pending is None and keyword_due is None:
+                                                keyword_due = now + keyword_queue[0][0]
+                                                self.log_trigger('예약', f'{keyword_queue[0][0]:.1f}초 후 전송')
+                                            if keyword_queue and pending is None and keyword_due is not None and now >= keyword_due:
                                                 _, sequence = keyword_queue[0]
                                                 answer = sequence[0]
                                                 if self.fill_message(page, answer):
                                                     keyword_queue.pop(0)
+                                                    keyword_due = None
                                                     pending = {'text': answer, 'due': now, 'kind': 'preset', 'session': session, 'followups': sequence[1:]}
                                         except Exception:
                                             pass
@@ -1223,7 +1261,15 @@ class App:
                                         if pending and pending['kind'] == 'greeting':
                                             self.clear_owned_input(page, pending['text'])
                                             pending = None
-                                    if filter_decision == 'allow' and not greeting_cancelled and pending is None and next_due is not None and now >= next_due:
+                                    if keyword_queue or (pending and pending['kind'] == 'preset'):
+                                        if next_due is not None:
+                                            greeting_remaining = max(0, next_due - now)
+                                            next_due = None
+                                    elif greeting_remaining is not None:
+                                        if not greeting_cancelled:
+                                            next_due = now + greeting_remaining
+                                        greeting_remaining = None
+                                    if filter_decision == 'allow' and not greeting_cancelled and not keyword_queue and pending is None and next_due is not None and now >= next_due:
                                         if next_msg < len(active_sequence):
                                             step = active_sequence[next_msg]
                                             sent_text = random.choice([t for t in [step['text'], *step.get('alternatives', [step.get('alternative', '')])] if t])
