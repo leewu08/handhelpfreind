@@ -12,7 +12,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 
 from playwright.sync_api import sync_playwright
 
@@ -23,6 +23,10 @@ PROFILE = BASE / 'chrome-profile'
 CONFIG = BASE / 'settings_v08.json'
 PRESETS_FILE = BASE / 'quick_replies.json'
 SOUNDS_FILE = BASE / 'sounds.json'
+SOUND_DIR = BASE / 'sounds'
+
+def tone_names():
+    return list(TONES) + ['WAV: ' + p.name for p in sorted(SOUND_DIR.glob('*.wav'))]
 DEFAULTS = {
     'reconnect_delay': 2,
     'filter_skip_delay': 2,
@@ -62,9 +66,9 @@ def parse_hotkey(value):
 
 
 TONES = {'짧은 삑': [(880, 100)], '두 번': [(660, 100), (880, 130)],
-         '높은 음': [(1200, 160)], '낮은 음': [(480, 180)]}
+         '높은 음': [(1200, 160)], '낮은 음': [(480, 180)], '상승음': [(523,100),(659,100),(784,180)], '하강음': [(784,100),(659,100),(523,180)], '긴 알림': [(880,450)], '세 번': [(880,100)]*3, '벨': [(1047,120),(1319,220)]}
 SOUND_DEFAULTS = {'hotkey_enabled': True, 'chat_enabled': True,
-                  'hotkey_tone': '짧은 삑', 'chat_tone': '두 번', 'greeting_enabled': True, 'greeting_tone': '높은 음', 'filter_enabled': True, 'filter_tone': '낮은 음', 'keyword_enabled': True, 'keyword_tone': '두 번'}
+                  'hotkey_tone': '짧은 삑', 'chat_tone': '두 번', 'greeting_enabled': True, 'greeting_tone': '높은 음', 'filter_enabled': True, 'filter_tone': '낮은 음', 'keyword_enabled': True, 'keyword_tone': '두 번', 'elapsed_enabled': False, 'elapsed_tone': '벨', 'elapsed_seconds': 60}
 
 
 def load_sounds(path=None):
@@ -73,12 +77,13 @@ def load_sounds(path=None):
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
         if isinstance(data, dict):
-            for name in ('hotkey_enabled', 'chat_enabled', 'greeting_enabled', 'filter_enabled', 'keyword_enabled'):
+            for name in ('hotkey_enabled', 'chat_enabled', 'greeting_enabled', 'filter_enabled', 'keyword_enabled', 'elapsed_enabled'):
                 if isinstance(data.get(name), bool):
                     cfg[name] = data[name]
-            for name in ('hotkey_tone', 'chat_tone', 'greeting_tone', 'filter_tone', 'keyword_tone'):
-                if data.get(name) in TONES:
+            for name in ('hotkey_tone', 'chat_tone', 'greeting_tone', 'filter_tone', 'keyword_tone', 'elapsed_tone'):
+                if data.get(name) in tone_names():
                     cfg[name] = data[name]
+            cfg['elapsed_seconds'] = max(1, min(86400, int(data.get('elapsed_seconds', 60))))
     except (OSError, ValueError, TypeError):
         pass
     return cfg
@@ -112,6 +117,10 @@ class SoundWorker(threading.Thread):
             if tone is None:
                 return
             try:
+                if tone.startswith('WAV: '):
+                    path = SOUND_DIR / Path(tone[5:]).name
+                    winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+                    continue
                 for freq, duration in TONES.get(tone, []):
                     winsound.Beep(freq, duration)
                     time.sleep(0.035)
@@ -296,6 +305,11 @@ class App:
         self.keyword_tone = tk.StringVar(value=sounds['keyword_tone'])
         self.filter_sound = tk.BooleanVar(value=sounds['filter_enabled'])
         self.filter_tone = tk.StringVar(value=sounds['filter_tone'])
+        self.elapsed_sound = tk.BooleanVar(value=sounds['elapsed_enabled'])
+        self.elapsed_tone = tk.StringVar(value=sounds['elapsed_tone'])
+        self.elapsed_seconds = tk.StringVar(value=str(sounds['elapsed_seconds']))
+        self.elapsed_config = (sounds['elapsed_enabled'], sounds['elapsed_seconds'])
+        self.tone_boxes = []
         self.sound_events = queue.Queue()
         self.sound_worker = SoundWorker() if os.name == 'nt' else None
         if self.sound_worker:
@@ -363,17 +377,29 @@ class App:
             ('새 채팅 알림음', self.chat_sound, self.chat_tone),
             ('시작 멘트 종료음', self.greeting_sound, self.greeting_tone),
             ('필터 스킵 알림음', self.filter_sound, self.filter_tone),
+            ('극혐 키워드', self.keyword_sound, self.keyword_tone),
+            ('대화 경과 알람', self.elapsed_sound, self.elapsed_tone),
         )):
             soundbar.columnconfigure(0, weight=1)
             group = ttk.Frame(soundbar)
             group.grid(row=col, column=0, sticky='ew', padx=2)
             ttk.Checkbutton(group, text=label, variable=enabled_var,
                             command=self.save_sounds).pack(side='left')
-            tone_box = ttk.Combobox(group, textvariable=tone_var, values=list(TONES), width=7, state='readonly')
+            tone_box = ttk.Combobox(group, textvariable=tone_var, values=tone_names(), width=12, state='readonly')
+            self.tone_boxes.append(tone_box)
             tone_box.pack(side='left', padx=2)
             tone_box.bind('<<ComboboxSelected>>', lambda e: self.save_sounds())
             ttk.Button(group, text='듣기', width=5,
                        command=lambda v=tone_var: self.play_tone(v.get())).pack(side='left')
+        elapsed_line = ttk.Frame(settings)
+        elapsed_line.pack(fill='x')
+        ttk.Label(elapsed_line, text='경과 알람(초)').pack(side='left')
+        elapsed_entry = ttk.Entry(elapsed_line, textvariable=self.elapsed_seconds, width=6)
+        elapsed_entry.pack(side='left')
+        elapsed_entry.bind('<FocusOut>', lambda e: self.save_sounds())
+        elapsed_entry.bind('<Return>', lambda e: self.save_sounds())
+        ttk.Button(elapsed_line, text='WAV 추가', command=self.import_sound).pack(side='left')
+        ttk.Button(elapsed_line, text='새로고침', command=self.refresh_sounds).pack(side='left')
         self.last_event = tk.StringVar(value='감지 기록 없음')
         ttk.Label(settings, textvariable=self.last_event, foreground='gray').pack(anchor='w')
         ttk.Button(settings, text='설정 저장', command=self.save_settings).pack(anchor='e')
@@ -610,8 +636,28 @@ class App:
         if resize:
             self.root.after_idle(self.fit_window_height)
 
+    def refresh_sounds(self):
+        for box in self.tone_boxes: box.configure(values=tone_names())
+
+    def import_sound(self):
+        path = filedialog.askopenfilename(filetypes=[('WAV audio', '*.wav')])
+        if not path: return
+        try:
+            SOUND_DIR.mkdir(parents=True, exist_ok=True)
+            dest = SOUND_DIR / Path(path).name
+            if Path(path).resolve() != dest.resolve(): shutil.copy2(path, dest)
+            self.refresh_sounds()
+            self.status.set('WAV 추가 완료 · 알림음 목록에서 선택하세요')
+        except OSError as exc:
+            self.status.set('WAV 추가 실패: ' + str(exc))
+
     def save_sounds(self):
-        config = {'hotkey_enabled': self.hotkey_sound.get(), 'chat_enabled': self.chat_sound.get(),
+        try:
+            seconds = max(1, min(86400, int(self.elapsed_seconds.get())))
+        except ValueError:
+            seconds = self.elapsed_config[1]
+        self.elapsed_config = (self.elapsed_sound.get(), seconds)
+        config = {'elapsed_enabled': self.elapsed_sound.get(), 'elapsed_seconds': seconds, 'elapsed_tone': self.elapsed_tone.get(), 'hotkey_enabled': self.hotkey_sound.get(), 'chat_enabled': self.chat_sound.get(),
                   'hotkey_tone': self.hotkey_tone.get(), 'chat_tone': self.chat_tone.get(),
                    'greeting_enabled': self.greeting_sound.get(), 'greeting_tone': self.greeting_tone.get(),
                    'filter_enabled': self.filter_sound.get(), 'filter_tone': self.filter_tone.get(), 'keyword_enabled': self.keyword_sound.get(), 'keyword_tone': self.keyword_tone.get()}
@@ -766,6 +812,10 @@ class App:
                         self.trigger_log.delete('1.0', '2.0')
                     self.trigger_log.see('end')
                     self.trigger_log.configure(state='disabled')
+                    continue
+                if event == 'elapsed':
+                    self.last_event.set('대화 경과시간 알람')
+                    if self.elapsed_sound.get(): self.play_tone(self.elapsed_tone.get())
                     continue
                 if event == 'keyword_reply_alarm':
                     self.last_event.set(f"{time.strftime('%H:%M:%S')} · 자동 답변 키워드 감지")
@@ -1204,6 +1254,7 @@ class App:
                                         session += 1
                                         pending = None
                                         connected_since = now
+                                        elapsed_notified = False
                                         next_msg = 0
                                         greeting_cancelled = False
                                         active_filter = dict(cfg)
@@ -1227,6 +1278,11 @@ class App:
                                         next_due = now + varied_delay(active_sequence[0]['delay'], cfg, 'greeting') if active_sequence else None
                                         # Detect incoming chat messages conservatively; site DOM may vary.
                                         seen_inbound = self.inbound_count(page)
+                                    elapsed_enabled, elapsed_seconds = self.elapsed_config
+                                    if elapsed_enabled and not elapsed_notified and now - connected_since >= elapsed_seconds:
+                                        elapsed_notified = True
+                                        self.sound_events.put('elapsed')
+                                        self.log_trigger('감지', f'대화 경과 {elapsed_seconds}초 알람')
                                     if filter_decision is None:
                                         profile = self.read_partner_profile(page)
                                         if profile['state'] == 'public':
