@@ -397,7 +397,7 @@ class App:
         ttk.Entry(window_line, textvariable=self.keyword_reply_window, width=6).pack(side='left')
         self.keyword_frame = ttk.Frame(kw)
         self.keyword_frame.pack(fill='x')
-        ttk.Label(kw, text='키워드 / 답변 / 대기 초').pack(anchor='w')
+        ttk.Label(kw, text='트리거 (쉼표로 구분) / 답변 / 대기 초').pack(anchor='w')
         ttk.Button(kw, text='+ 자동 답변', command=lambda: self.add_keyword_row(True)).pack(anchor='w')
         for rule in config.get('keyword_replies', []):
             self.add_keyword_row(True, rule['keyword'], rule['reply'], rule['delay'])
@@ -1164,8 +1164,9 @@ class App:
                                                 if ident in keyword_seen: continue
                                                 keyword_seen.add(ident)
                                                 for rule in active_filter.get('keyword_replies', []):
-                                                    key = rule['keyword'].strip().casefold()
-                                                    if key and key in body.casefold():
+                                                    triggers = tuple(sorted(set(k.strip().casefold() for k in rule['keyword'].split(',') if k.strip())))
+                                                    key = triggers
+                                                    if triggers and any(k in body.casefold() for k in triggers):
                                                         if key not in keyword_replied:
                                                             keyword_replied.add(key)
                                                             keyword_queue.append((now + rule['delay'], rule['reply']))
