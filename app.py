@@ -437,9 +437,9 @@ class App:
         wait = tk.StringVar(value=str(delay))
         row = (key, val, wait)
         rows.append(row)
-        ttk.Entry(frame, textvariable=key, width=12).pack(side='left', fill='x', expand=True)
+        ttk.Entry(frame, textvariable=key, width=6 if getattr(self, 'reply_compact', False) else 12).pack(side='left', fill='x', expand=True)
         if reply:
-            ttk.Entry(frame, textvariable=val, width=20).pack(side='left', fill='x', expand=True)
+            ttk.Entry(frame, textvariable=val, width=8 if getattr(self, 'reply_compact', False) else 20).pack(side='left', fill='x', expand=True)
             ttk.Entry(frame, textvariable=wait, width=5).pack(side='left')
         def remove():
             rows.remove(row)
@@ -529,6 +529,11 @@ class App:
         self.root.minsize(min(480 if self.reply_compact else 900, self.root.winfo_screenwidth()-40), 250)
         self.root.geometry(f'{width}x{self.root.winfo_height()}')
         self.layout_replies()
+        for holder in (self.exit_frame, self.keyword_frame):
+            for frame in holder.winfo_children():
+                entries = [w for w in frame.winfo_children() if isinstance(w, ttk.Entry)]
+                for i, entry in enumerate(entries):
+                    entry.configure(width=([6, 8, 4] if self.reply_compact else [12, 20, 5])[i])
 
     def layout_replies(self, resize=True):
         for idx, row in enumerate(self.preset_rows):
