@@ -294,6 +294,7 @@ class App:
         self.start_btn.pack(side='left', expand=True, fill='x', padx=2)
         self.stop_btn = ttk.Button(buttons, text='중지', command=self.stop, state='disabled')
         self.stop_btn.pack(side='left', expand=True, fill='x', padx=2)
+        ttk.Button(buttons, text='자동 인사 재개', command=self.resume_greeting).pack(side='left', expand=True, fill='x', padx=2)
 
         settings_grid = ttk.Frame(self.content)
         settings_grid.pack(fill='x', padx=6)
@@ -767,6 +768,12 @@ class App:
             self.commands.put('start')
             self.ui('자동 연결 시작 요청됨', auto=True)
 
+    def resume_greeting(self):
+        if not self.ready:
+            self.status.set('먼저 Chrome을 연결해 주세요.')
+            return
+        self.commands.put('resume_greeting')
+
     def stop(self):
         if self.ready:
             self.commands.put('stop')
@@ -864,6 +871,19 @@ class App:
                                         self.ui('입력창이 비어 있고 대화 중일 때만 빠른 답장을 예약할 수 있습니다.')
                                 else:
                                     self.ui('상대와 연결된 상태에서만 빠른 답장을 보낼 수 있습니다.')
+                            elif cmd == 'resume_greeting':
+                                if not auto or phase != 'chatting' or filter_decision != 'allow':
+                                    self.ui('자동 연결 및 허용된 대화 상태에서만 인사를 재개할 수 있습니다.')
+                                elif pending is not None:
+                                    self.ui('예약된 메시지 전송 후 재개해 주세요.')
+                                elif next_msg >= len(active_sequence):
+                                    self.ui('남은 시작 멘트가 없습니다.')
+                                else:
+                                    seen_inbound = self.inbound_count(page)
+                                    greeting_cancelled = False
+                                    greeting_notice = True
+                                    next_due = time.monotonic() + float(active_sequence[next_msg]['delay'])
+                                    self.ui('시작 멘트 재개 · 남은 순서부터 전송')
                             elif cmd == 'stop':
                                 auto = False
                                 next_due = None
