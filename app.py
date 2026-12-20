@@ -252,6 +252,9 @@ class App:
         self.gender_vars = {g: tk.BooleanVar(value=g in config.get('allowed_genders', ['남성', '여성'])) for g in ('남성', '여성')}
         self.exit_keyword_delay = tk.StringVar(value=str(config.get('exit_keyword_delay', 2)))
         self.exit_keywords_enabled = tk.BooleanVar(value=bool(config.get('exit_keywords_enabled', False)))
+        self.exit_window_enabled = tk.BooleanVar(value=config.get('exit_window_enabled', True))
+        self.exit_window = tk.StringVar(value=str(config.get('exit_window', 60)))
+        self.reply_window_enabled = tk.BooleanVar(value=config.get('reply_window_enabled', True))
         self.keyword_reply_window = tk.StringVar(value=str(config.get('keyword_reply_window', 60)))
         self.keyword_reply_enabled = tk.BooleanVar(value=config.get('keyword_reply_enabled', False))
         self.exit_rows = []
@@ -378,6 +381,10 @@ class App:
         ttk.Label(delay_line, text='종료 대기(초)').pack(side='left')
         ttk.Entry(delay_line, textvariable=self.exit_keyword_delay, width=6).pack(side='left')
         ttk.Checkbutton(kw, text='극혐 키워드 알림음', variable=self.keyword_sound, command=self.save_sounds).pack(anchor='w')
+        exit_window_line = ttk.Frame(kw)
+        exit_window_line.pack(fill='x')
+        ttk.Checkbutton(exit_window_line, text='종료 감지 유효시간(초)', variable=self.exit_window_enabled).pack(side='left')
+        ttk.Entry(exit_window_line, textvariable=self.exit_window, width=6).pack(side='left')
         self.exit_frame = ttk.Frame(kw)
         self.exit_frame.pack(fill='x')
         ttk.Button(kw, text='+ 종료 키워드', command=lambda: self.add_keyword_row(False)).pack(anchor='w')
@@ -386,7 +393,7 @@ class App:
         ttk.Checkbutton(kw, text='키워드 자동 답변', variable=self.keyword_reply_enabled).pack(anchor='w')
         window_line = ttk.Frame(kw)
         window_line.pack(fill='x')
-        ttk.Label(window_line, text='매칭 후 유효시간(초)').pack(side='left')
+        ttk.Checkbutton(window_line, text='매칭 후 유효시간(초)', variable=self.reply_window_enabled).pack(side='left')
         ttk.Entry(window_line, textvariable=self.keyword_reply_window, width=6).pack(side='left')
         self.keyword_frame = ttk.Frame(kw)
         self.keyword_frame.pack(fill='x')
@@ -770,7 +777,8 @@ class App:
             skip_delay = float(self.filter_skip_delay.get())
             keyword_delay = float(self.exit_keyword_delay.get())
             reply_window = float(self.keyword_reply_window.get())
-            if not 0 <= reply_window <= 3600:
+            exit_window = float(self.exit_window.get())
+            if not 0 <= reply_window <= 3600 or not 0 <= exit_window <= 3600:
                 raise ValueError()
             if not 0 <= skip_delay <= 300 or not 0 <= keyword_delay <= 300:
                 raise ValueError()
@@ -781,7 +789,7 @@ class App:
                     'allowed_genders': [g for g, v in self.gender_vars.items() if v.get()],
                     'private_policy': self.private_policy.get(),
                     'exit_keyword_delay': keyword_delay, 'exit_keywords_enabled': self.exit_keywords_enabled.get(), 'exit_keywords': ','.join(k.get().strip() for k, _, _ in self.exit_rows if k.get().strip()),
-                    'keyword_reply_window': reply_window, 'keyword_reply_enabled': self.keyword_reply_enabled.get(),
+                    'exit_window_enabled': self.exit_window_enabled.get(), 'exit_window': exit_window, 'reply_window_enabled': self.reply_window_enabled.get(), 'keyword_reply_window': reply_window, 'keyword_reply_enabled': self.keyword_reply_enabled.get(),
                     'keyword_replies': [{'keyword': k.get().strip(), 'reply': v.get().strip()[:60], 'delay': max(0, min(300, float(d.get())))} for k,v,d in self.keyword_rows if k.get().strip() and v.get().strip()]}
         except (ValueError, tk.TclError):
             messagebox.showerror('설정 오류', '대기시간은 0~300초 숫자로 입력하고, 자동 인사 사용 시 메시지를 1개 이상 입력하세요.')
@@ -1121,7 +1129,7 @@ class App:
                                             status = '프로필 확인 오류 · 자동 인사 및 종료 중단'
                                         elif filter_decision is None:
                                             status = '상대 프로필 확인 중'
-                                    if active_filter.get('exit_keywords_enabled') and not keyword_skip:
+                                    if active_filter.get('exit_keywords_enabled') and not keyword_skip and (not active_filter.get('exit_window_enabled', True) or now - connected_since < float(active_filter.get('exit_window', 60))):
                                         keywords = [k.strip().casefold() for k in active_filter.get('exit_keywords', '').split(',') if k.strip()]
                                         try:
                                             incoming = page.locator('[data-hf-chat-message][data-hf-chat-side="peer"] [data-hf-chat-bubble]').all_text_contents()
@@ -1147,9 +1155,9 @@ class App:
                                             status = '필터 불일치 · 종료 확인 클릭 완료'
                                         else:
                                             status = '필터 스킵 재시도' if skip_attempts < 5 else '필터 스킵 실패 · 직접 확인 필요'
-                                    if now - connected_since >= float(active_filter.get('keyword_reply_window', 60)):
+                                    if active_filter.get('reply_window_enabled', True) and now - connected_since >= float(active_filter.get('keyword_reply_window', 60)):
                                         keyword_queue.clear()
-                                    if filter_decision == 'allow' and active_filter.get('keyword_reply_enabled') and now - connected_since < float(active_filter.get('keyword_reply_window', 60)):
+                                    if filter_decision == 'allow' and active_filter.get('keyword_reply_enabled') and (not active_filter.get('reply_window_enabled', True) or now - connected_since < float(active_filter.get('keyword_reply_window', 60))):
                                         try:
                                             messages = page.locator('[data-hf-chat-message][data-hf-chat-side="peer"]').evaluate_all("els => els.map(e => [e.id + ':' + e.getAttribute('data-hf-chat-group-time'), e.querySelector('[data-hf-chat-bubble]')?.textContent || ''])")
                                             for ident, body in messages:
