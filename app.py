@@ -265,6 +265,13 @@ class App:
         self.keyword_reply_window = tk.StringVar(value=str(config.get('keyword_reply_window', 60)))
         self.keyword_reply_enabled = tk.BooleanVar(value=config.get('keyword_reply_enabled', False))
         self.exit_rows = []
+        self.exit_actions = {}
+        self.count_labels = []
+        self.count_path = BASE / 'keyword_counts.json'
+        try:
+            self.keyword_counts = json.loads(self.count_path.read_text(encoding='utf-8'))
+        except Exception:
+            self.keyword_counts = {}
         self.keyword_rows = []
         self.private_policy = tk.StringVar(value=config.get('private_policy', 'skip'))
         self.rows = []
@@ -404,7 +411,9 @@ class App:
         self.exit_frame.pack(fill='x')
         ttk.Button(kw, text='+ 종료 키워드', command=lambda: self.add_keyword_row(False)).pack(anchor='w')
         for word in config.get('exit_keyword_groups', [config.get('exit_keywords', '')]):
-            if word.strip(): self.add_keyword_row(False, word.strip())
+            if word.strip():
+                action = config.get('exit_actions', {}).get(word.strip(), {})
+                self.add_keyword_row(False, word.strip(), block=action.get('block', False), report=action.get('report', False))
         ttk.Checkbutton(kw, text='키워드 자동 답변', variable=self.keyword_reply_enabled).pack(anchor='w')
         window_line = ttk.Frame(kw)
         window_line.pack(fill='x')
@@ -461,7 +470,7 @@ class App:
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.after_idle(self.fit_window_height)
 
-    def add_keyword_row(self, reply, word='', answer='', delay=2, alarm=False):
+    def add_keyword_row(self, reply, word='', answer='', delay=2, alarm=False, block=False, report=False):
         rows = self.keyword_rows if reply else self.exit_rows
         frame = ttk.Frame(self.keyword_frame if reply else self.exit_frame)
         frame.pack(fill='x')
@@ -476,7 +485,22 @@ class App:
             ttk.Entry(frame, textvariable=val, width=8 if getattr(self, 'reply_compact', False) else 20).pack(side='left', fill='x', expand=True)
             ttk.Entry(frame, textvariable=wait, width=5).pack(side='left')
             ttk.Checkbutton(frame, text='알람', variable=alarm_var).pack(side='left')
+        if not reply:
+            bv, rv = tk.BooleanVar(value=block), tk.BooleanVar(value=report)
+            self.exit_actions[key] = (bv, rv)
+            ttk.Checkbutton(frame, text='차단', variable=bv).pack(side='left')
+            ttk.Checkbutton(frame, text='신고', variable=rv).pack(side='left')
+        prefix = 'reply:' if reply else 'exit:'
+        count = tk.StringVar()
+        def refresh(*args):
+            count.set(str(self.keyword_counts.get(prefix + key.get().strip().casefold(), 0)) + '회')
+        key.trace_add('write', refresh)
+        refresh()
+        self.count_labels.append(refresh)
+        ttk.Label(frame, textvariable=count).pack(side='left')
         def remove():
+            self.count_labels.remove(refresh)
+            self.exit_actions.pop(key, None)
             rows.remove(row)
             frame.destroy()
             self.root.after_idle(self.fit_window_height)
@@ -722,6 +746,16 @@ class App:
         try:
             while True:
                 event = self.sound_events.get_nowait()
+                if isinstance(event, tuple) and event[0] == 'count':
+                    _, category, group = event
+                    key = category + ':' + group.strip().casefold()
+                    self.keyword_counts[key] = self.keyword_counts.get(key, 0) + 1
+                    for refresh in self.count_labels: refresh()
+                    try:
+                        self.count_path.write_text(json.dumps(self.keyword_counts, ensure_ascii=False), encoding='utf-8')
+                    except OSError:
+                        self.status.set('감지 카운터 저장 실패')
+                    continue
                 if isinstance(event, tuple) and event[0] == 'log':
                     _, tag, message = event
                     self.trigger_log.configure(state='normal')
@@ -828,7 +862,7 @@ class App:
                 raise ValueError()
             errors = {k: float(v.get()) for k,v in self.delay_errors.items()}
             if any(not 0 <= v <= 300 for v in errors.values()): raise ValueError()
-            return {'delay_errors': errors, 'exit_keyword_groups': [k.get().strip() for k,_,_,_ in self.exit_rows if k.get().strip()], 'filter_skip_delay': skip_delay, 'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
+            return {'exit_actions': {k.get().strip(): {'block': b.get(), 'report': r.get()} for k,(b,r) in self.exit_actions.items() if k.get().strip()}, 'delay_errors': errors, 'exit_keyword_groups': [k.get().strip() for k,_,_,_ in self.exit_rows if k.get().strip()], 'filter_skip_delay': skip_delay, 'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
                     'stop_on_reply': self.stop_on_reply.get(), 'messages': messages,
                     'filter_enabled': self.filter_enabled.get(),
                     'allowed_ages': [a for a, v in self.age_vars.items() if v.get()],
@@ -1127,6 +1161,33 @@ class App:
                                         greeting_cancelled = True
                                         pending = None
                                         next_msg = 0
+                                    if locals().get('post_action'):
+                                        try:
+                                            if post_stage == 0:
+                                                menu = page.get_by_text('상대 차단/신고', exact=True)
+                                                if visible(menu):
+                                                    menu.first.click(timeout=1500)
+                                                    post_stage = 1
+                                            elif post_stage == 1:
+                                                target = page.locator('#random_chat_report_open' if post_action == 'report' else '#random_chat_exclude_submit')
+                                                if visible(target):
+                                                    target.first.click(timeout=1500)
+                                                    post_stage = 2
+                                            elif post_action == 'report':
+                                                reason = page.locator('#hf_report_reason')
+                                                if post_stage == 2 and visible(reason):
+                                                    reason.select_option('sexual_illegal', timeout=1500)
+                                                    post_stage = 3
+                                                    self.log_trigger('종료', '신고 검토 대기 · 직접 제출 또는 취소 후 자동화 재시작')
+                                            elif not visible(page.locator('#random_chat_exclude_submit')):
+                                                self.log_trigger('종료', '차단 버튼 클릭 완료 · 메뉴 닫힘')
+                                                post_action = ''
+                                        except Exception:
+                                            pass
+                                        if post_action:
+                                            self.ui('차단/신고 처리 대기 · 신고는 직접 확인 후 제출')
+                                            time.sleep(0.3)
+                                            continue
                                     wait = reconnect_wait - (now - ended_since)
                                     if wait <= 0 and now - last_click >= 3:
                                         reconnect.first.click(timeout=2000)
@@ -1148,6 +1209,9 @@ class App:
                                         filter_decision = None if active_filter.get('filter_enabled') else 'allow'
                                         filter_deadline = now + 5.0
                                         keyword_seen = set()
+                                        count_seen = set()
+                                        post_action = ''
+                                        post_stage = 0
                                         keyword_replied = set()
                                         keyword_queue = []
                                         keyword_due = None
@@ -1186,12 +1250,27 @@ class App:
                                             status = '프로필 확인 오류 · 자동 인사 및 종료 중단'
                                         elif filter_decision is None:
                                             status = '상대 프로필 확인 중'
+                                    try:
+                                        count_messages = page.locator('[data-hf-chat-message][data-hf-chat-side="peer"]').evaluate_all("els => els.map(e => [e.id + ':' + e.getAttribute('data-hf-chat-group-time'), e.querySelector('[data-hf-chat-bubble]')?.textContent || ''])")
+                                        for ident, body in count_messages:
+                                            if ident in count_seen: continue
+                                            count_seen.add(ident)
+                                            for category, groups in [('exit', active_filter.get('exit_keyword_groups', [active_filter.get('exit_keywords', '')])), ('reply', [r['keyword'] for r in active_filter.get('keyword_replies', [])])]:
+                                                for group in set(groups):
+                                                    if any(k.strip().casefold() in body.casefold() for k in group.split(',') if k.strip()):
+                                                        self.sound_events.put(('count', category, group))
+                                    except Exception:
+                                        pass
                                     if active_filter.get('exit_keywords_enabled') and not keyword_skip and (not active_filter.get('exit_window_enabled', True) or now - connected_since < float(active_filter.get('exit_window', 60))):
                                         keywords = [k.strip().casefold() for k in active_filter.get('exit_keywords', '').split(',') if k.strip()]
                                         try:
                                             incoming = page.locator('[data-hf-chat-message][data-hf-chat-side="peer"] [data-hf-chat-bubble]').all_text_contents()
                                             if any(k in msg.casefold() for k in keywords for msg in incoming):
                                                 self.log_trigger('종료', '극혐 키워드: ' + ', '.join(k for k in keywords if any(k in msg.casefold() for msg in incoming)))
+                                                for group, action in active_filter.get('exit_actions', {}).items():
+                                                    if any(k.strip().casefold() in msg.casefold() for k in group.split(',') if k.strip() for msg in incoming):
+                                                        if action.get('report'): post_action = 'report'
+                                                        elif action.get('block') and not post_action: post_action = 'block'
                                                 keyword_skip = True
                                                 skip_retry_at = now + varied_delay(active_filter.get('exit_keyword_delay', 2), active_filter, 'exit')
                                                 self.sound_events.put('keyword_skip')
