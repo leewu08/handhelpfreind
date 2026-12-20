@@ -669,8 +669,9 @@ class App:
         row['key_widget'].pack(side='left', padx=(0, 2))
         row['entry_widget'].pack(side='left', fill='x', expand=True, padx=2)
         row['state_widget'].pack(side='left')
-        ttk.Button(frame, text='전송', width=4,
-                   command=lambda: self.send_preset_text(row['text'].get())).pack(side='left', padx=1)
+        row['send_widget'] = ttk.Button(frame, text='전송', width=4,
+                   command=lambda: self.send_preset_text(row['text'].get()))
+        row['send_widget'].pack(side='left', padx=1)
         ttk.Button(frame, text='×', width=2,
                    command=lambda: self.remove_preset(row)).pack(side='left', padx=1)
         self.preset_rows.append(row)
@@ -703,6 +704,7 @@ class App:
                 row['key_widget'].pack(side='left', before=row['entry_widget'], padx=(0, 2))
                 row['state_widget'].pack(side='left', after=row['entry_widget'])
                 row['entry_widget'].configure(width=12)
+            row['send_widget'].pack(side='left', after=row['entry_widget'] if self.reply_compact else row['state_widget'], padx=1)
             row['frame'].grid(row=idx//2, column=idx%2, sticky='ew', padx=3, pady=2)
         if resize:
             self.root.after_idle(self.fit_window_height)
