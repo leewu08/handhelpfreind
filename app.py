@@ -543,6 +543,7 @@ class App:
         self.reply_compact = False
         self.reply_width_button = ttk.Button(quick, text='◀ 폭 축소', command=self.toggle_reply_width)
         self.reply_width_button.pack(anchor='e')
+        self.root.bind('<Configure>', self.auto_reply_width, add='+')
         self.reply_frame = ttk.Frame(quick)
         self.reply_frame.pack(fill='x', pady=3)
         for col in (0, 1):
@@ -677,6 +678,15 @@ class App:
         if refresh:
             self.layout_replies()
             self.root.after_idle(lambda: self.canvas.yview_moveto(1.0))
+
+    def auto_reply_width(self, event):
+        if event.widget is not self.root or not hasattr(self, 'preset_rows'):
+            return
+        compact = event.width < 900
+        if compact != self.reply_compact:
+            self.reply_compact = compact
+            self.reply_width_button.configure(text='폭 확장 ▶' if compact else '◀ 폭 축소')
+            self.layout_replies(resize=False)
 
     def toggle_reply_width(self):
         self.reply_compact = not self.reply_compact
