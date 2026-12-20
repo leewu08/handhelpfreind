@@ -254,6 +254,7 @@ class App:
         self.greeting = tk.BooleanVar(value=bool(config.get('auto_greeting', True)))
         self.stop_on_reply = tk.BooleanVar(value=bool(config.get('stop_on_reply', True)))
         self.filter_enabled = tk.BooleanVar(value=bool(config.get('filter_enabled', False)))
+        self.filter_block = tk.BooleanVar(value=bool(config.get('filter_block', False)))
         self.age_options = ['19세 이하', '20~24세', '25~34세', '35~44세', '45세 이상']
         self.age_vars = {a: tk.BooleanVar(value=a in config.get('allowed_ages', self.age_options)) for a in self.age_options}
         self.gender_vars = {g: tk.BooleanVar(value=g in config.get('allowed_genders', ['남성', '여성'])) for g in ('남성', '여성')}
@@ -379,6 +380,7 @@ class App:
 
         filters = self.collapsible_section(right, '매칭 필터')
         ttk.Checkbutton(filters, text='필터 사용', variable=self.filter_enabled).pack(anchor='w')
+        ttk.Checkbutton(filters, text='조건 불일치 시 자동 차단', variable=self.filter_block).pack(anchor='w')
         age_frame = ttk.Frame(filters)
         age_frame.pack(fill='x')
         for i, (age, var) in enumerate(self.age_vars.items()):
@@ -864,7 +866,7 @@ class App:
             if any(not 0 <= v <= 300 for v in errors.values()): raise ValueError()
             return {'exit_actions': {k.get().strip(): {'block': b.get(), 'report': r.get()} for k,b,r in self.exit_actions.values() if k.get().strip()}, 'delay_errors': errors, 'exit_keyword_groups': [k.get().strip() for k,_,_,_ in self.exit_rows if k.get().strip()], 'filter_skip_delay': skip_delay, 'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
                     'stop_on_reply': self.stop_on_reply.get(), 'messages': messages,
-                    'filter_enabled': self.filter_enabled.get(),
+                    'filter_enabled': self.filter_enabled.get(), 'filter_block': self.filter_block.get(),
                     'allowed_ages': [a for a, v in self.age_vars.items() if v.get()],
                     'allowed_genders': [g for g, v in self.gender_vars.items() if v.get()],
                     'private_policy': self.private_policy.get(),
@@ -1240,6 +1242,9 @@ class App:
                                         elif now >= filter_deadline:
                                             filter_decision = 'skip' if active_filter.get('private_policy') == 'skip' else 'allow'
                                         if filter_decision == 'skip':
+                                            if active_filter.get('filter_block', False):
+                                                post_action = 'block'
+                                                self.log_trigger('예약', '매칭 필터 불일치 · 종료 후 차단')
                                             greeting_cancelled = True
                                             next_due = None
                                             self.sound_events.put('filter_skip')
