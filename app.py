@@ -28,6 +28,20 @@ CONFIG = BASE / 'settings_v08.json'
 PRESETS_FILE = BASE / 'quick_replies.json'
 SOUNDS_FILE = BASE / 'sounds.json'
 SOUND_DIR = BASE / 'sounds'
+LAYOUT_FILE = BASE / 'layout.json'
+
+def load_layout():
+    try:
+        data = json.loads(LAYOUT_FILE.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def install_game_wavs():
+    SOUND_DIR.mkdir(parents=True, exist_ok=True)
+    for name in GAME_TONES:
+        path = SOUND_DIR / (name.replace('게임 · ', 'Game_') + '.wav')
+        if not path.exists(): path.write_bytes(game_sound(name))
 
 def tone_names():
     return list(TONES) + list(GAME_TONES) + ['WAV: ' + p.name for p in sorted(SOUND_DIR.glob('*.wav'))]
@@ -521,6 +535,11 @@ class App:
         header.pack(fill='x')
         ttk.Button(header, text='저장 / 적용', command=self.save_presets).pack(side='right')
         ttk.Button(header, text='+ 답장 추가', command=self.add_preset).pack(side='right', padx=3)
+        self.layout_state = load_layout()
+        try:
+            install_game_wavs()
+        except OSError:
+            pass
         self.reply_compact = False
         self.reply_width_button = ttk.Button(quick, text='◀ 폭 축소', command=self.toggle_reply_width)
         self.reply_width_button.pack(anchor='e')
@@ -586,6 +605,7 @@ class App:
         header = ttk.Frame(outer)
         header.pack(fill='x')
         body = ttk.Frame(outer, padding=(4, 3, 4, 3))
+        initially_open = bool(self.layout_state.get(title, initially_open))
         expanded = tk.BooleanVar(value=initially_open)
 
         def toggle():
@@ -599,6 +619,13 @@ class App:
                 expanded.set(True)
                 toggle_btn.configure(text='▼  ' + title)
                 self.root.after_idle(self.fit_window_height)
+
+            self.layout_state[title] = expanded.get()
+            try:
+                BASE.mkdir(parents=True, exist_ok=True)
+                LAYOUT_FILE.write_text(json.dumps(self.layout_state, ensure_ascii=False, indent=2), encoding='utf-8')
+            except OSError as exc:
+                self.status.set('화면 설정 저장 실패: ' + str(exc))
 
         toggle_btn = ttk.Button(header, text=('▼  ' if initially_open else '▶  ') + title, command=toggle)
         toggle_btn.pack(fill='x')
