@@ -382,7 +382,7 @@ class App:
         ttk.Button(kw, text='+ 종료 키워드', command=lambda: self.add_keyword_row(False)).pack(anchor='w')
         for word in config.get('exit_keywords', '').split(','):
             if word.strip(): self.add_keyword_row(False, word.strip())
-        ttk.Checkbutton(kw, text='키워드 자동 답변', variable=self.keyword_reply_enabled).pack(anchor='w')
+        ttk.Checkbutton(kw, text='키워드 자동 답변 (매칭 후 60초)', variable=self.keyword_reply_enabled).pack(anchor='w')
         self.keyword_frame = ttk.Frame(kw)
         self.keyword_frame.pack(fill='x')
         ttk.Label(kw, text='키워드 / 답변 / 대기 초').pack(anchor='w')
@@ -1139,7 +1139,9 @@ class App:
                                             status = '필터 불일치 · 종료 확인 클릭 완료'
                                         else:
                                             status = '필터 스킵 재시도' if skip_attempts < 5 else '필터 스킵 실패 · 직접 확인 필요'
-                                    if filter_decision == 'allow' and active_filter.get('keyword_reply_enabled'):
+                                    if now - connected_since >= 60:
+                                        keyword_queue.clear()
+                                    if filter_decision == 'allow' and active_filter.get('keyword_reply_enabled') and now - connected_since < 60:
                                         try:
                                             messages = page.locator('[data-hf-chat-message][data-hf-chat-side="peer"]').evaluate_all("els => els.map(e => [e.id + ':' + e.getAttribute('data-hf-chat-group-time'), e.querySelector('[data-hf-chat-bubble]')?.textContent || ''])")
                                             for ident, body in messages:
