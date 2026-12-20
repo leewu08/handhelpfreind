@@ -666,14 +666,13 @@ class App:
         row['key_widget'] = ttk.Combobox(frame, textvariable=row['hotkey'], values=HOTKEY_OPTIONS, width=12, state='readonly')
         row['entry_widget'] = ttk.Entry(frame, textvariable=row['text'], width=12)
         row['state_widget'] = ttk.Label(frame, textvariable=row['state'], width=4)
-        row['key_widget'].pack(side='left', padx=(0, 2))
-        row['entry_widget'].pack(side='left', fill='x', expand=True, padx=2)
-        row['state_widget'].pack(side='left')
+        frame.columnconfigure(1, weight=1)
+        row['entry_widget'].grid(row=0, column=1, sticky='ew', padx=2)
         row['send_widget'] = ttk.Button(frame, text='전송', width=4,
                    command=lambda: self.send_preset_text(row['text'].get()))
-        row['send_widget'].pack(side='left', padx=1)
+        row['send_widget'].grid(row=0, column=3, padx=1)
         ttk.Button(frame, text='×', width=2,
-                   command=lambda: self.remove_preset(row)).pack(side='left', padx=1)
+                   command=lambda: self.remove_preset(row)).grid(row=0, column=4, padx=1)
         self.preset_rows.append(row)
         if refresh:
             self.layout_replies()
@@ -697,14 +696,13 @@ class App:
     def layout_replies(self, resize=True):
         for idx, row in enumerate(self.preset_rows):
             if self.reply_compact:
-                row['key_widget'].pack_forget()
-                row['state_widget'].pack_forget()
-                row['entry_widget'].configure(width=8)
+                row['key_widget'].grid_remove()
+                row['state_widget'].grid_remove()
+                row['entry_widget'].configure(width=1)
             else:
-                row['key_widget'].pack(side='left', before=row['entry_widget'], padx=(0, 2))
-                row['state_widget'].pack(side='left', after=row['entry_widget'])
+                row['key_widget'].grid(row=0, column=0, padx=(0, 2))
+                row['state_widget'].grid(row=0, column=2)
                 row['entry_widget'].configure(width=12)
-            row['send_widget'].pack(side='left', after=row['entry_widget'] if self.reply_compact else row['state_widget'], padx=1)
             row['frame'].grid(row=idx//2, column=idx%2, sticky='ew', padx=3, pady=2)
         if resize:
             self.root.after_idle(self.fit_window_height)
