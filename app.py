@@ -337,7 +337,7 @@ class App:
         ttk.Button(actions, text='설정 저장 / 적용', command=self.save_settings).pack(side='right')
         for m in config.get('messages', DEFAULTS['messages']):
             if isinstance(m, dict):
-                self.add_row(str(m.get('text', '')), m.get('delay', 3), str(m.get('alternative', '')))
+                self.add_row(str(m.get('text', '')), m.get('delay', 3), m.get('alternatives', [m.get('alternative', '')]))
         if not self.rows:
             self.add_row('', 3)
         quick = self.collapsible_section(self.content, '빠른 답장')
@@ -602,24 +602,42 @@ class App:
             pass
         self.root.after(50, self.poll_hotkeys)
 
-    def add_row(self, text, delay, alternative=''):
+    def add_row(self, text, delay, alternatives=None):
         if len(self.rows) >= 12:
             messagebox.showinfo('안내', '시작 메시지는 최대 12개까지 등록할 수 있습니다.')
             return
         frame = ttk.Frame(self.msg_frame)
         frame.pack(fill='x', pady=4)
-        label = ttk.Label(frame, text=f'{len(self.rows)+1}.', width=3)
+        header = ttk.Frame(frame)
+        header.pack(fill='x')
+        label = ttk.Label(header, text=f'{len(self.rows)+1}.', width=3)
         label.pack(side='left')
-        text_var = tk.StringVar(value=text)
         delay_var = tk.StringVar(value=str(delay))
-        alt_var = tk.StringVar(value=alternative)
-        ttk.Entry(frame, textvariable=text_var).pack(side='left', fill='x', expand=True, padx=(0, 5))
-        ttk.Label(frame, text='또는').pack(side='left')
-        ttk.Entry(frame, textvariable=alt_var).pack(side='left', fill='x', expand=True, padx=5)
-        ttk.Entry(frame, textvariable=delay_var, width=5).pack(side='left')
-        ttk.Label(frame, text='초').pack(side='left', padx=(3, 6))
-        ttk.Button(frame, text='삭제', width=5, command=lambda: self.remove_row(frame)).pack(side='left')
-        self.rows.append((frame, label, text_var, delay_var, alt_var))
+        ttk.Entry(header, textvariable=delay_var, width=5).pack(side='left')
+        ttk.Label(header, text='초 후 후보 중 하나 전송').pack(side='left')
+        ttk.Button(header, text='단계 삭제', command=lambda: self.remove_row(frame)).pack(side='right')
+        candidates = []
+        entries = ttk.Frame(frame)
+        entries.pack(fill='x')
+        def add_candidate(value=''):
+            line = ttk.Frame(entries)
+            line.pack(fill='x', pady=1)
+            var = tk.StringVar(value=value)
+            ttk.Entry(line, textvariable=var).pack(side='left', fill='x', expand=True)
+            def remove():
+                if len(candidates) > 1:
+                    candidates.remove(var)
+                    line.destroy()
+                    self.root.after_idle(self.fit_window_height)
+            ttk.Button(line, text='−', width=3, command=remove).pack(side='right')
+            candidates.append(var)
+            self.root.after_idle(self.fit_window_height)
+        ttk.Button(header, text='+ 후보', command=add_candidate).pack(side='right')
+        add_candidate(text)
+        for value in alternatives or []:
+            if value:
+                add_candidate(str(value))
+        self.rows.append((frame, label, candidates, delay_var))
 
     def remove_row(self, frame):
         if len(self.rows) <= 1:
@@ -636,14 +654,13 @@ class App:
             if not 0 <= reconnect <= 300:
                 raise ValueError()
             messages = []
-            for _, _, text_var, delay_var, alt_var in self.rows:
-                text = text_var.get().strip()
+            for _, _, candidates, delay_var in self.rows:
+                values = [v.get().strip() for v in candidates if v.get().strip()]
                 delay = float(delay_var.get())
                 if not 0 <= delay <= 300:
                     raise ValueError()
-                alternative = alt_var.get().strip()
-                if text or alternative:
-                    messages.append({'text': text or alternative, 'alternative': alternative if text else '', 'delay': delay})
+                if values:
+                    messages.append({'text': values[0], 'alternatives': values[1:], 'delay': delay})
             if self.greeting.get() and not messages:
                 raise ValueError()
             return {'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
@@ -934,7 +951,7 @@ class App:
                                         greeting_cancelled = False
                                         active_filter = dict(cfg)
                                         filter_decision = None if active_filter.get('filter_enabled') else 'allow'
-                                        filter_deadline = now + 2.0
+                                        filter_deadline = now + 5.0
                                         active_sequence = list(cfg.get('messages', [])) if cfg.get('auto_greeting') else []
                                         active_stop_on_reply = bool(cfg.get('stop_on_reply'))
                                         next_due = now + float(active_sequence[0]['delay']) if active_sequence else None
@@ -979,7 +996,7 @@ class App:
                                     if filter_decision == 'allow' and not greeting_cancelled and pending is None and next_due is not None and now >= next_due:
                                         if next_msg < len(active_sequence):
                                             step = active_sequence[next_msg]
-                                            sent_text = random.choice([t for t in (step['text'], step.get('alternative', '')) if t])
+                                            sent_text = random.choice([t for t in [step['text'], *step.get('alternatives', [step.get('alternative', '')])] if t])
                                             if self.fill_message(page, sent_text):
                                                 pending = {'text': sent_text, 'due': now + typing_delay(sent_text),
                                                            'kind': 'greeting', 'session': session}
@@ -1036,22 +1053,26 @@ class App:
 
     @staticmethod
     def read_partner_profile(page):
-        """Only inspect visible partner-profile text, never infer from own profile."""
+        """Read only the partner profile value from the actual site DOM."""
         try:
-            loc = page.get_by_text(re.compile(r'상대\\s*프로필'), exact=False)
-            texts = [loc.nth(i).inner_text(timeout=500) for i in range(min(loc.count(), 5))
-                     if loc.nth(i).is_visible()]
-            if not texts:
-                return {'state': 'private'}
-            combined = ' '.join(texts)
-            ages = ['19세 이하', '20~24세', '25~34세', '35~44세', '45세 이상']
-            age = next((a for a in ages if a.replace(' ', '') in combined.replace(' ', '')), None)
-            gender = next((g for g in ('남성', '여성') if g in combined), None)
-            if age and gender:
-                return {'state': 'public', 'age': age, 'gender': gender}
-            return {'state': 'error'}
+            loc = page.locator('.random-chat-peer-profile-copy strong')
+            for i in range(loc.count()):
+                node = loc.nth(i)
+                if not node.is_visible():
+                    continue
+                value = node.text_content(timeout=500) or ''
+                normalized = re.sub(r'\s+', '', value).replace('～', '~').replace('–', '~')
+                ages = ['19세 이하', '20~24세', '25~34세', '35~44세', '45세 이상']
+                age = next((a for a in ages if a.replace(' ', '') in normalized), None)
+                gender = next((g for g in ('남성', '여성') if g in normalized), None)
+                if age and gender:
+                    return {'state': 'public', 'age': age, 'gender': gender}
+                if '비공개' in normalized or '미공개' in normalized:
+                    return {'state': 'private'}
+                return {'state': 'pending'}
+            return {'state': 'pending'}
         except Exception:
-            return {'state': 'error'}
+            return {'state': 'pending'}
 
     @staticmethod
     def end_chat_if_safe(page):
@@ -1059,7 +1080,7 @@ class App:
         try:
             return bool(page.evaluate("""() => {
                 const input = document.querySelector('#chat_field');
-                const button = document.querySelector('#send_btn');
+                const button = Array.from(document.querySelectorAll('#send_btn')).find(b => b.textContent.trim() === '종료' && b.getClientRects().length);
                 if (!input || !button || input.value.trim()) return false;
                 if (button.disabled || button.textContent.trim() !== '종료') return false;
                 button.click();
