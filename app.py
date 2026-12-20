@@ -1,5 +1,9 @@
 """Handsfriend manual chat helper with optional timed opening messages."""
 import json
+import math
+import io
+import wave
+import struct
 import random
 import re
 import ctypes
@@ -26,7 +30,7 @@ SOUNDS_FILE = BASE / 'sounds.json'
 SOUND_DIR = BASE / 'sounds'
 
 def tone_names():
-    return list(TONES) + ['WAV: ' + p.name for p in sorted(SOUND_DIR.glob('*.wav'))]
+    return list(TONES) + list(GAME_TONES) + ['WAV: ' + p.name for p in sorted(SOUND_DIR.glob('*.wav'))]
 DEFAULTS = {
     'reconnect_delay': 2,
     'filter_skip_delay': 2,
@@ -67,6 +71,43 @@ def parse_hotkey(value):
 
 TONES = {'짧은 삑': [(880, 100)], '두 번': [(660, 100), (880, 130)],
          '높은 음': [(1200, 160)], '낮은 음': [(480, 180)], '상승음': [(523,100),(659,100),(784,180)], '하강음': [(784,100),(659,100),(523,180)], '긴 알림': [(880,450)], '세 번': [(880,100)]*3, '벨': [(1047,120),(1319,220)]}
+GAME_TONES = {
+    '게임 · RPG 메시지': ([659, 988, 1319], .075, 'bell'),
+    '게임 · 메뉴 선택': ([880, 1175], .045, 'chip'),
+    '게임 · 퀘스트 완료': ([523, 659, 784, 1047], .12, 'bell'),
+    '게임 · 취소': ([440, 294], .09, 'chip'),
+    '게임 · 경고': ([392, 330, 392], .13, 'chip'),
+    '게임 · 스킬 발동': ([330, 660, 990, 1320], .065, 'sweep'),
+    '게임 · 레벨업': ([523, 659, 784, 1047, 1319], .11, 'bell'),
+    '게임 · SF 알림': ([1200, 850, 1500], .085, 'sweep'),
+    '게임 · 아이템 획득': ([784, 1047, 1568], .09, 'bell'),
+}
+
+def game_sound(tone):
+    notes, duration, style = GAME_TONES[tone]
+    rate = 22050
+    samples = bytearray()
+    for idx, freq in enumerate(notes):
+        length = duration * (1.8 if idx == len(notes)-1 else 1)
+        for i in range(int(rate * length)):
+            t = i / rate
+            env = min(1, t / .006) * math.exp(-3.5*t/length) * min(1, (length-t)/.012)
+            phase = 2*math.pi*freq*t
+            if style == 'bell':
+                val = .65*math.sin(phase) + .23*math.sin(phase*2.01) + .12*math.sin(phase*3.02)
+            elif style == 'chip':
+                val = .7*math.sin(phase) + .2*math.sin(phase*3) + .1*math.sin(phase*5)
+            else:
+                val = .75*math.sin(phase*(1+.7*t/length)) + .25*math.sin(phase*2)
+            samples.extend(struct.pack('<h', int(13000*env*val)))
+    out = io.BytesIO()
+    with wave.open(out, 'wb') as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(samples)
+    return out.getvalue()
+
 SOUND_DEFAULTS = {'hotkey_enabled': True, 'chat_enabled': True,
                   'hotkey_tone': '짧은 삑', 'chat_tone': '두 번', 'greeting_enabled': True, 'greeting_tone': '높은 음', 'filter_enabled': True, 'filter_tone': '낮은 음', 'keyword_enabled': True, 'keyword_tone': '두 번', 'elapsed_enabled': False, 'elapsed_tone': '벨', 'elapsed_seconds': 60}
 
@@ -117,6 +158,9 @@ class SoundWorker(threading.Thread):
             if tone is None:
                 return
             try:
+                if tone in GAME_TONES:
+                    winsound.PlaySound(game_sound(tone), winsound.SND_MEMORY)
+                    continue
                 if tone.startswith('WAV: '):
                     path = SOUND_DIR / Path(tone[5:]).name
                     winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_NODEFAULT)
