@@ -2,9 +2,9 @@
 cd /d "%~dp0"
 py -3.13 -m pip install -r requirements.txt
 if errorlevel 1 goto fail
-py -3.13 -m PyInstaller --onefile --windowed --clean --noconfirm --name HandsfriendHelper_v0.9.6 app.py
+py -3.13 -m PyInstaller --onefile --windowed --clean --noconfirm --name HandsfriendHelper_v0.9.7 app.py
 if errorlevel 1 goto fail
-echo Built: dist\HandsfriendHelper_v0.9.6.exe
+echo Built: dist\HandsfriendHelper_v0.9.7.exe
 pause
 exit /b 0
 :fail
