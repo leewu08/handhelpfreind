@@ -313,6 +313,31 @@ class App:
         flags.pack(fill='x')
         ttk.Checkbutton(flags, text='자동 인사', variable=self.greeting).pack(side='left')
         ttk.Checkbutton(flags, text='답장 시 인사 중단', variable=self.stop_on_reply).pack(side='left')
+        hotkey_line = ttk.Frame(settings)
+        hotkey_line.pack(fill='x')
+        ttk.Checkbutton(hotkey_line, text='전역 핫키', variable=self.hotkeys_enabled,
+                        command=self.toggle_hotkeys).pack(side='left')
+        ttk.Label(hotkey_line, textvariable=self.hotkey_status).pack(side='left', padx=5)
+        soundbar = ttk.Frame(settings)
+        soundbar.pack(fill='x', pady=3)
+        for col, (label, enabled_var, tone_var) in enumerate((
+            ('핫키 감지음', self.hotkey_sound, self.hotkey_tone),
+            ('새 채팅 알림음', self.chat_sound, self.chat_tone),
+            ('시작 멘트 종료음', self.greeting_sound, self.greeting_tone),
+            ('필터 스킵 알림음', self.filter_sound, self.filter_tone),
+        )):
+            soundbar.columnconfigure(0, weight=1)
+            group = ttk.Frame(soundbar)
+            group.grid(row=col, column=0, sticky='ew', padx=2)
+            ttk.Checkbutton(group, text=label, variable=enabled_var,
+                            command=self.save_sounds).pack(side='left')
+            tone_box = ttk.Combobox(group, textvariable=tone_var, values=list(TONES), width=7, state='readonly')
+            tone_box.pack(side='left', padx=2)
+            tone_box.bind('<<ComboboxSelected>>', lambda e: self.save_sounds())
+            ttk.Button(group, text='듣기', width=5,
+                       command=lambda v=tone_var: self.play_tone(v.get())).pack(side='left')
+        self.last_event = tk.StringVar(value='감지 기록 없음')
+        ttk.Label(settings, textvariable=self.last_event, foreground='gray').pack(anchor='w')
         ttk.Button(settings, text='설정 저장', command=self.save_settings).pack(anchor='e')
 
         filters = self.collapsible_section(right, '매칭 필터')
@@ -349,31 +374,8 @@ class App:
         quick = self.collapsible_section(self.content, '빠른 답장')
         header = ttk.Frame(quick)
         header.pack(fill='x')
-        ttk.Checkbutton(header, text='전역 핫키', variable=self.hotkeys_enabled,
-                        command=self.toggle_hotkeys).pack(side='left')
-        ttk.Label(header, textvariable=self.hotkey_status).pack(side='left', padx=5)
         ttk.Button(header, text='저장 / 적용', command=self.save_presets).pack(side='right')
         ttk.Button(header, text='+ 답장 추가', command=self.add_preset).pack(side='right', padx=3)
-        soundbar = ttk.Frame(quick)
-        soundbar.pack(fill='x', pady=3)
-        for col, (label, enabled_var, tone_var) in enumerate((
-            ('핫키 감지음', self.hotkey_sound, self.hotkey_tone),
-            ('새 채팅 알림음', self.chat_sound, self.chat_tone),
-            ('시작 멘트 종료음', self.greeting_sound, self.greeting_tone),
-            ('필터 스킵 알림음', self.filter_sound, self.filter_tone),
-        )):
-            soundbar.columnconfigure(col, weight=1, uniform='sound')
-            group = ttk.Frame(soundbar)
-            group.grid(row=col // 2, column=col % 2, sticky='ew', padx=2)
-            ttk.Checkbutton(group, text=label, variable=enabled_var,
-                            command=self.save_sounds).pack(side='left')
-            tone_box = ttk.Combobox(group, textvariable=tone_var, values=list(TONES), width=10, state='readonly')
-            tone_box.pack(side='left', padx=2)
-            tone_box.bind('<<ComboboxSelected>>', lambda e: self.save_sounds())
-            ttk.Button(group, text='듣기', width=5,
-                       command=lambda v=tone_var: self.play_tone(v.get())).pack(side='left')
-        self.last_event = tk.StringVar(value='감지 기록 없음')
-        ttk.Label(quick, textvariable=self.last_event, foreground='gray').pack(anchor='w')
         self.reply_compact = False
         self.reply_width_button = ttk.Button(quick, text='◀ 폭 축소', command=self.toggle_reply_width)
         self.reply_width_button.pack(anchor='e')
