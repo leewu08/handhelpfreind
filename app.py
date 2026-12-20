@@ -32,6 +32,8 @@ DEFAULTS = {
     'allowed_ages': ['19세 이하', '20~24세', '25~34세', '35~44세', '45세 이상'],
     'allowed_genders': ['남성', '여성'],
     'private_policy': 'skip',
+    'exit_keywords_enabled': False,
+    'exit_keywords': '',
     'messages': [
         {'text': '안녕하세요', 'delay': 3},
         {'text': '몇 살이신가요?', 'delay': 3},
@@ -247,6 +249,8 @@ class App:
         self.age_options = ['19세 이하', '20~24세', '25~34세', '35~44세', '45세 이상']
         self.age_vars = {a: tk.BooleanVar(value=a in config.get('allowed_ages', self.age_options)) for a in self.age_options}
         self.gender_vars = {g: tk.BooleanVar(value=g in config.get('allowed_genders', ['남성', '여성'])) for g in ('남성', '여성')}
+        self.exit_keywords_enabled = tk.BooleanVar(value=bool(config.get('exit_keywords_enabled', False)))
+        self.exit_keywords = tk.StringVar(value=config.get('exit_keywords', ''))
         self.private_policy = tk.StringVar(value=config.get('private_policy', 'skip'))
         self.rows = []
         enabled, saved_replies = load_presets()
@@ -360,6 +364,9 @@ class App:
         ttk.Entry(private, textvariable=self.filter_skip_delay, width=6).pack(side='left')
         ttk.Button(private, text='저장', command=self.save_settings).pack(side='right')
 
+        ttk.Checkbutton(filters, text='극혐 키워드 즉시 종료', variable=self.exit_keywords_enabled).pack(anchor='w')
+        ttk.Label(filters, text='키워드 (쉼표로 구분)').pack(anchor='w')
+        ttk.Entry(filters, textvariable=self.exit_keywords).pack(fill='x')
         holder = self.collapsible_section(self.content, '시작 메시지 설정', initially_open=False)
         self.msg_frame = ttk.Frame(holder)
         self.msg_frame.pack(fill='both', expand=True)
@@ -710,7 +717,8 @@ class App:
                     'filter_enabled': self.filter_enabled.get(),
                     'allowed_ages': [a for a, v in self.age_vars.items() if v.get()],
                     'allowed_genders': [g for g, v in self.gender_vars.items() if v.get()],
-                    'private_policy': self.private_policy.get()}
+                    'private_policy': self.private_policy.get(),
+                    'exit_keywords_enabled': self.exit_keywords_enabled.get(), 'exit_keywords': self.exit_keywords.get()}
         except (ValueError, tk.TclError):
             messagebox.showerror('설정 오류', '대기시간은 0~300초 숫자로 입력하고, 자동 인사 사용 시 메시지를 1개 이상 입력하세요.')
             return None
@@ -1013,6 +1021,7 @@ class App:
                                         active_filter = dict(cfg)
                                         filter_decision = None if active_filter.get('filter_enabled') else 'allow'
                                         filter_deadline = now + 5.0
+                                        keyword_skip = False
                                         skip_attempts = 0
                                         skip_retry_at = 0.0
                                         active_sequence = list(cfg.get('messages', [])) if cfg.get('auto_greeting') else []
@@ -1028,7 +1037,7 @@ class App:
                                                 filter_decision = 'skip'
                                             else:
                                                 filter_decision = 'allow'
-                                        elif profile['state'] == 'private' and now >= filter_deadline:
+                                        elif profile['state'] == 'private':
                                             filter_decision = 'skip' if active_filter.get('private_policy') == 'skip' else 'allow'
                                         elif profile['state'] == 'error':
                                             filter_decision = 'error'
@@ -1045,7 +1054,23 @@ class App:
                                             status = '프로필 확인 오류 · 자동 인사 및 종료 중단'
                                         elif filter_decision is None:
                                             status = '상대 프로필 확인 중'
-                                    if filter_decision == 'skip' and now - connected_since < float(active_filter.get('filter_skip_delay', 2)):
+                                    if active_filter.get('exit_keywords_enabled') and not keyword_skip:
+                                        keywords = [k.strip().casefold() for k in active_filter.get('exit_keywords', '').split(',') if k.strip()]
+                                        try:
+                                            incoming = page.locator('[data-hf-chat-message][data-hf-chat-side="peer"] [data-hf-chat-bubble]').all_text_contents()
+                                            if any(k in msg.casefold() for k in keywords for msg in incoming):
+                                                keyword_skip = True
+                                                if filter_decision != 'skip':
+                                                    self.sound_events.put('filter_skip')
+                                                filter_decision = 'skip'
+                                                greeting_cancelled = True
+                                                next_due = None
+                                                if pending and pending['kind'] == 'greeting':
+                                                    self.clear_owned_input(page, pending['text'])
+                                                    pending = None
+                                        except Exception:
+                                            pass
+                                    if filter_decision == 'skip' and not keyword_skip and now - connected_since < float(active_filter.get('filter_skip_delay', 2)):
                                         status = f'필터 불일치 · 종료까지 {max(0, float(active_filter.get("filter_skip_delay", 2)) - (now - connected_since)):.1f}초'
                                     elif filter_decision == 'skip' and now >= skip_retry_at and skip_attempts < 5:
                                         skip_attempts += 1
@@ -1137,10 +1162,10 @@ class App:
                 gender = next((g for g in ('남성', '여성') if g in normalized), None)
                 if age and gender:
                     return {'state': 'public', 'age': age, 'gender': gender}
-                if '비공개' in normalized or '미공개' in normalized:
+                if not normalized or '비공개' in normalized or '미공개' in normalized:
                     return {'state': 'private'}
                 return {'state': 'pending'}
-            return {'state': 'pending'}
+            return {'state': 'private'}
         except Exception:
             return {'state': 'pending'}
 
@@ -1164,7 +1189,7 @@ class App:
         # Site-specific incoming message DOM isn't yet verified. A conservative
         # selector: only count explicitly labelled incoming messages.
         try:
-            return page.locator('[data-role="incoming"], [data-sender="other"], .message.incoming').count()
+            return page.locator('[data-hf-chat-message][data-hf-chat-side="peer"], [data-role="incoming"], [data-sender="other"], .message.incoming').count()
         except Exception:
             return on_error
 
