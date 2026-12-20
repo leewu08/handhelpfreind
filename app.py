@@ -250,7 +250,9 @@ class App:
         self.age_vars = {a: tk.BooleanVar(value=a in config.get('allowed_ages', self.age_options)) for a in self.age_options}
         self.gender_vars = {g: tk.BooleanVar(value=g in config.get('allowed_genders', ['남성', '여성'])) for g in ('남성', '여성')}
         self.exit_keywords_enabled = tk.BooleanVar(value=bool(config.get('exit_keywords_enabled', False)))
-        self.exit_keywords = tk.StringVar(value=config.get('exit_keywords', ''))
+        self.keyword_reply_enabled = tk.BooleanVar(value=config.get('keyword_reply_enabled', False))
+        self.exit_rows = []
+        self.keyword_rows = []
         self.private_policy = tk.StringVar(value=config.get('private_policy', 'skip'))
         self.rows = []
         enabled, saved_replies = load_presets()
@@ -364,9 +366,21 @@ class App:
         ttk.Entry(private, textvariable=self.filter_skip_delay, width=6).pack(side='left')
         ttk.Button(private, text='저장', command=self.save_settings).pack(side='right')
 
-        ttk.Checkbutton(filters, text='극혐 키워드 종료 (2초 후)', variable=self.exit_keywords_enabled).pack(anchor='w')
-        ttk.Label(filters, text='키워드 (쉼표로 구분)').pack(anchor='w')
-        ttk.Entry(filters, textvariable=self.exit_keywords).pack(fill='x')
+        kw = self.collapsible_section(self.content, '키워드 자동화', initially_open=False)
+        ttk.Checkbutton(kw, text='극혐 키워드 종료 (2초 후)', variable=self.exit_keywords_enabled).pack(anchor='w')
+        self.exit_frame = ttk.Frame(kw)
+        self.exit_frame.pack(fill='x')
+        ttk.Button(kw, text='+ 종료 키워드', command=lambda: self.add_keyword_row(False)).pack(anchor='w')
+        for word in config.get('exit_keywords', '').split(','):
+            if word.strip(): self.add_keyword_row(False, word.strip())
+        ttk.Checkbutton(kw, text='키워드 자동 답변', variable=self.keyword_reply_enabled).pack(anchor='w')
+        self.keyword_frame = ttk.Frame(kw)
+        self.keyword_frame.pack(fill='x')
+        ttk.Label(kw, text='키워드 / 답변 / 대기 초').pack(anchor='w')
+        ttk.Button(kw, text='+ 자동 답변', command=lambda: self.add_keyword_row(True)).pack(anchor='w')
+        for rule in config.get('keyword_replies', []):
+            self.add_keyword_row(True, rule['keyword'], rule['reply'], rule['delay'])
+        ttk.Button(kw, text='저장', command=self.save_settings).pack(anchor='e')
         holder = self.collapsible_section(self.content, '시작 메시지 설정', initially_open=False)
         self.msg_frame = ttk.Frame(holder)
         self.msg_frame.pack(fill='both', expand=True)
@@ -404,6 +418,26 @@ class App:
         ttk.Label(self.content, text='프로필·CAPTCHA는 직접 완료하세요. 실제 대화와 종료는 직접 진행합니다.\n사이트 이용규칙을 확인하고 과도한 반복 전송은 피하세요.', foreground='gray', justify='center').pack(pady=(0, 12))
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.after_idle(self.fit_window_height)
+
+    def add_keyword_row(self, reply, word='', answer='', delay=2):
+        rows = self.keyword_rows if reply else self.exit_rows
+        frame = ttk.Frame(self.keyword_frame if reply else self.exit_frame)
+        frame.pack(fill='x')
+        key = tk.StringVar(value=word)
+        val = tk.StringVar(value=answer)
+        wait = tk.StringVar(value=str(delay))
+        row = (key, val, wait)
+        rows.append(row)
+        ttk.Entry(frame, textvariable=key, width=12).pack(side='left', fill='x', expand=True)
+        if reply:
+            ttk.Entry(frame, textvariable=val, width=20).pack(side='left', fill='x', expand=True)
+            ttk.Entry(frame, textvariable=wait, width=5).pack(side='left')
+        def remove():
+            rows.remove(row)
+            frame.destroy()
+            self.root.after_idle(self.fit_window_height)
+        ttk.Button(frame, text='−', width=3, command=remove).pack(side='right')
+        self.root.after_idle(self.fit_window_height)
 
     def collapsible_section(self, parent, title, initially_open=True):
         """A section whose contents can be hidden without losing widget values."""
@@ -718,7 +752,9 @@ class App:
                     'allowed_ages': [a for a, v in self.age_vars.items() if v.get()],
                     'allowed_genders': [g for g, v in self.gender_vars.items() if v.get()],
                     'private_policy': self.private_policy.get(),
-                    'exit_keywords_enabled': self.exit_keywords_enabled.get(), 'exit_keywords': self.exit_keywords.get()}
+                    'exit_keywords_enabled': self.exit_keywords_enabled.get(), 'exit_keywords': ','.join(k.get().strip() for k, _, _ in self.exit_rows if k.get().strip()),
+                    'keyword_reply_enabled': self.keyword_reply_enabled.get(),
+                    'keyword_replies': [{'keyword': k.get().strip(), 'reply': v.get().strip()[:60], 'delay': max(0, min(300, float(d.get())))} for k,v,d in self.keyword_rows if k.get().strip() and v.get().strip()]}
         except (ValueError, tk.TclError):
             messagebox.showerror('설정 오류', '대기시간은 0~300초 숫자로 입력하고, 자동 인사 사용 시 메시지를 1개 이상 입력하세요.')
             return None
@@ -1021,6 +1057,8 @@ class App:
                                         active_filter = dict(cfg)
                                         filter_decision = None if active_filter.get('filter_enabled') else 'allow'
                                         filter_deadline = now + 5.0
+                                        keyword_seen = set()
+                                        keyword_queue = []
                                         keyword_skip = False
                                         skip_attempts = 0
                                         skip_retry_at = 0.0
@@ -1081,6 +1119,23 @@ class App:
                                             status = '필터 불일치 · 종료 확인 클릭 완료'
                                         else:
                                             status = '필터 스킵 재시도' if skip_attempts < 5 else '필터 스킵 실패 · 직접 확인 필요'
+                                    if filter_decision == 'allow' and active_filter.get('keyword_reply_enabled'):
+                                        try:
+                                            messages = page.locator('[data-hf-chat-message][data-hf-chat-side="peer"]').evaluate_all("els => els.map(e => [e.id + ':' + e.getAttribute('data-hf-chat-group-time'), e.querySelector('[data-hf-chat-bubble]')?.textContent || ''])")
+                                            for ident, body in messages:
+                                                if ident in keyword_seen: continue
+                                                keyword_seen.add(ident)
+                                                for rule in active_filter.get('keyword_replies', []):
+                                                    if rule['keyword'].casefold() in body.casefold():
+                                                        keyword_queue.append((now + rule['delay'], rule['reply']))
+                                                        break
+                                            if keyword_queue and pending is None and now >= keyword_queue[0][0]:
+                                                _, answer = keyword_queue[0]
+                                                if self.fill_message(page, answer):
+                                                    keyword_queue.pop(0)
+                                                    pending = {'text': answer, 'due': now, 'kind': 'preset', 'session': session}
+                                        except Exception:
+                                            pass
                                     if filter_decision == 'allow' and active_sequence and not greeting_cancelled and next_msg == 0 and next_due is not None:
                                         greeting_notice = True
                                     if filter_decision == 'allow' and active_stop_on_reply and self.inbound_count(page) > seen_inbound:
