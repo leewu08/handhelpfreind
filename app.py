@@ -683,7 +683,7 @@ class App:
         if event.widget is not self.root or not hasattr(self, 'preset_rows'):
             return
         compact = event.width < 1050
-        columns = 1 if event.width < 520 else 2
+        columns = 2
         if compact != self.reply_compact or columns != getattr(self, 'reply_columns', 2):
             self.reply_compact = compact
             self.reply_columns = columns
@@ -696,7 +696,7 @@ class App:
         if self.reply_compact:
             self.reply_full_width = self.root.winfo_width()
         width = min(620 if self.reply_compact else getattr(self, 'reply_full_width', 1120), self.root.winfo_screenwidth()-40)
-        self.root.minsize(min(400, self.root.winfo_screenwidth()-40), 250)
+        self.root.minsize(min(520, self.root.winfo_screenwidth()-40), 250)
         self.root.geometry(f'{width}x{self.root.winfo_height()}')
         self.layout_replies()
         for holder in (self.exit_frame, self.keyword_frame):
@@ -706,7 +706,7 @@ class App:
                     entry.configure(width=([6, 8, 4] if self.reply_compact else [12, 20, 5])[i])
 
     def layout_replies(self, resize=True):
-        columns = getattr(self, 'reply_columns', 2)
+        columns = 2
         self.reply_frame.columnconfigure(1, weight=1 if columns == 2 else 0, uniform='replies' if columns == 2 else '')
         for idx, row in enumerate(self.preset_rows):
             if self.reply_compact:
