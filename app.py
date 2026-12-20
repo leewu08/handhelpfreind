@@ -194,6 +194,13 @@ class HotkeyWorker(threading.Thread):
                 user32.UnregisterHotKey(None, ident)
 
 
+def varied_delay(base, cfg, key):
+    base = float(base)
+    error = max(0, float(cfg.get('delay_errors', {}).get(key, 0)))
+    if not error: return base
+    return random.randint(max(0, round((base-error)*10)), max(0, round((base+error)*10))) / 10
+
+
 def typing_delay(text):
     # Fill first, then wait before clicking Send. Capped to avoid stale sends.
     return min(10.0, max(1.0, 1.0 + len(text) * 0.08))
@@ -324,6 +331,14 @@ class App:
         ttk.Label(row, text='재연결 대기').pack(side='left')
         ttk.Entry(row, textvariable=self.reconnect, width=5).pack(side='left', padx=4)
         ttk.Label(row, text='초').pack(side='left')
+        self.delay_errors = {}
+        for key, label in [('greeting','시작 멘트'), ('typing','입력 후 전송'), ('reconnect','재매칭'), ('filter','필터 종료'), ('exit','극혐 종료'), ('reply','자동 답변')]:
+            line = ttk.Frame(settings)
+            line.pack(fill='x')
+            ttk.Label(line, text=label + ' 오차 ±초').pack(side='left')
+            var = tk.StringVar(value=str(config.get('delay_errors', {}).get(key, 0)))
+            self.delay_errors[key] = var
+            ttk.Entry(line, textvariable=var, width=5).pack(side='left')
         flags = ttk.Frame(settings)
         flags.pack(fill='x')
         ttk.Checkbutton(flags, text='자동 인사', variable=self.greeting).pack(side='left')
@@ -388,7 +403,7 @@ class App:
         self.exit_frame = ttk.Frame(kw)
         self.exit_frame.pack(fill='x')
         ttk.Button(kw, text='+ 종료 키워드', command=lambda: self.add_keyword_row(False)).pack(anchor='w')
-        for word in config.get('exit_keywords', '').split(','):
+        for word in config.get('exit_keyword_groups', [config.get('exit_keywords', '')]):
             if word.strip(): self.add_keyword_row(False, word.strip())
         ttk.Checkbutton(kw, text='키워드 자동 답변', variable=self.keyword_reply_enabled).pack(anchor='w')
         window_line = ttk.Frame(kw)
@@ -397,7 +412,7 @@ class App:
         ttk.Entry(window_line, textvariable=self.keyword_reply_window, width=6).pack(side='left')
         self.keyword_frame = ttk.Frame(kw)
         self.keyword_frame.pack(fill='x')
-        ttk.Label(kw, text='트리거 (쉼표로 구분) / 답변 / 대기 초').pack(anchor='w')
+        ttk.Label(kw, text='트리거 / 답변 (각각 쉼표 구분) / 대기 초').pack(anchor='w')
         ttk.Button(kw, text='+ 자동 답변', command=lambda: self.add_keyword_row(True)).pack(anchor='w')
         for rule in config.get('keyword_replies', []):
             self.add_keyword_row(True, rule['keyword'], rule['reply'], rule['delay'], rule.get('alarm', False))
@@ -788,7 +803,9 @@ class App:
                 raise ValueError()
             if not 0 <= skip_delay <= 300 or not 0 <= keyword_delay <= 300:
                 raise ValueError()
-            return {'filter_skip_delay': skip_delay, 'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
+            errors = {k: float(v.get()) for k,v in self.delay_errors.items()}
+            if any(not 0 <= v <= 300 for v in errors.values()): raise ValueError()
+            return {'delay_errors': errors, 'exit_keyword_groups': [k.get().strip() for k,_,_,_ in self.exit_rows if k.get().strip()], 'filter_skip_delay': skip_delay, 'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
                     'stop_on_reply': self.stop_on_reply.get(), 'messages': messages,
                     'filter_enabled': self.filter_enabled.get(),
                     'allowed_ages': [a for a, v in self.age_vars.items() if v.get()],
@@ -796,7 +813,7 @@ class App:
                     'private_policy': self.private_policy.get(),
                     'exit_keyword_delay': keyword_delay, 'exit_keywords_enabled': self.exit_keywords_enabled.get(), 'exit_keywords': ','.join(k.get().strip() for k, _, _, _ in self.exit_rows if k.get().strip()),
                     'exit_window_enabled': self.exit_window_enabled.get(), 'exit_window': exit_window, 'reply_window_enabled': self.reply_window_enabled.get(), 'keyword_reply_window': reply_window, 'keyword_reply_enabled': self.keyword_reply_enabled.get(),
-                    'keyword_replies': [{'keyword': k.get().strip(), 'reply': v.get().strip()[:60], 'delay': max(0, min(300, float(d.get()))), 'alarm': a.get()} for k,v,d,a in self.keyword_rows if k.get().strip() and (v.get().strip() or a.get())]}
+                    'keyword_replies': [{'keyword': k.get().strip(), 'reply': v.get().strip(), 'delay': max(0, min(300, float(d.get()))), 'alarm': a.get()} for k,v,d,a in self.keyword_rows if k.get().strip() and (v.get().strip() or a.get())]}
         except (ValueError, tk.TclError):
             messagebox.showerror('설정 오류', '대기시간은 0~300초 숫자로 입력하고, 자동 인사 사용 시 메시지를 1개 이상 입력하세요.')
             return None
@@ -950,9 +967,10 @@ class App:
                                     next_due = None
                                     greeting_cancelled = True
                                     if self.fill_message(page, text):
-                                        pending = {'text': text, 'due': time.monotonic() + typing_delay(text),
+                                        actual_delay = varied_delay(typing_delay(text), cfg, 'typing')
+                                        pending = {'text': text, 'due': time.monotonic() + actual_delay,
                                                    'kind': 'preset', 'session': session}
-                                        self.ui(f'빠른 답장 입력 완료 · {typing_delay(text):.1f}초 후 자동 전송')
+                                        self.ui(f'빠른 답장 입력 완료 · {actual_delay:.1f}초 후 자동 전송')
                                     else:
                                         self.ui('입력창이 비어 있고 대화 중일 때만 빠른 답장을 예약할 수 있습니다.')
                                 else:
@@ -968,7 +986,7 @@ class App:
                                     seen_inbound = self.inbound_count(page)
                                     greeting_cancelled = False
                                     greeting_notice = True
-                                    next_due = time.monotonic() + float(active_sequence[next_msg]['delay'])
+                                    next_due = time.monotonic() + varied_delay(active_sequence[next_msg]['delay'], cfg, 'greeting')
                                     self.ui('시작 멘트 재개 · 남은 순서부터 전송')
                             elif cmd == 'stop':
                                 auto = False
@@ -1032,7 +1050,7 @@ class App:
                                         if next_msg >= len(active_sequence) and greeting_notice:
                                             self.sound_events.put('greeting_end')
                                             greeting_notice = False
-                                        next_due = now + float(active_sequence[next_msg]['delay']) if next_msg < len(active_sequence) else None
+                                        next_due = now + varied_delay(active_sequence[next_msg]['delay'], cfg, 'greeting') if next_msg < len(active_sequence) else None
                                 else:
                                     # Background tabs can reject Playwright's actionability checks.
                                     # Retry briefly while the same text and chat session remain valid.
@@ -1075,12 +1093,13 @@ class App:
                                     if phase != 'ended':
                                         phase = 'ended'
                                         ended_since = now
+                                        reconnect_wait = varied_delay(cfg['reconnect_delay'], cfg, 'reconnect')
                                         connected_since = None
                                         next_due = None
                                         greeting_cancelled = True
                                         pending = None
                                         next_msg = 0
-                                    wait = float(cfg['reconnect_delay']) - (now - ended_since)
+                                    wait = reconnect_wait - (now - ended_since)
                                     if wait <= 0 and now - last_click >= 3:
                                         reconnect.first.click(timeout=2000)
                                         last_click = now
@@ -1097,6 +1116,7 @@ class App:
                                         next_msg = 0
                                         greeting_cancelled = False
                                         active_filter = dict(cfg)
+                                        filter_wait = varied_delay(active_filter.get('filter_skip_delay', 2), active_filter, 'filter')
                                         filter_decision = None if active_filter.get('filter_enabled') else 'allow'
                                         filter_deadline = now + 5.0
                                         keyword_seen = set()
@@ -1107,7 +1127,7 @@ class App:
                                         skip_retry_at = 0.0
                                         active_sequence = list(cfg.get('messages', [])) if cfg.get('auto_greeting') else []
                                         active_stop_on_reply = bool(cfg.get('stop_on_reply'))
-                                        next_due = now + float(active_sequence[0]['delay']) if active_sequence else None
+                                        next_due = now + varied_delay(active_sequence[0]['delay'], cfg, 'greeting') if active_sequence else None
                                         # Detect incoming chat messages conservatively; site DOM may vary.
                                         seen_inbound = self.inbound_count(page)
                                     if filter_decision is None:
@@ -1141,7 +1161,7 @@ class App:
                                             incoming = page.locator('[data-hf-chat-message][data-hf-chat-side="peer"] [data-hf-chat-bubble]').all_text_contents()
                                             if any(k in msg.casefold() for k in keywords for msg in incoming):
                                                 keyword_skip = True
-                                                skip_retry_at = now + float(active_filter.get('exit_keyword_delay', 2))
+                                                skip_retry_at = now + varied_delay(active_filter.get('exit_keyword_delay', 2), active_filter, 'exit')
                                                 self.sound_events.put('keyword_skip')
                                                 filter_decision = 'skip'
                                                 greeting_cancelled = True
@@ -1151,8 +1171,8 @@ class App:
                                                     pending = None
                                         except Exception:
                                             pass
-                                    if filter_decision == 'skip' and not keyword_skip and now - connected_since < float(active_filter.get('filter_skip_delay', 2)):
-                                        status = f'필터 불일치 · 종료까지 {max(0, float(active_filter.get("filter_skip_delay", 2)) - (now - connected_since)):.1f}초'
+                                    if filter_decision == 'skip' and not keyword_skip and now - connected_since < filter_wait:
+                                        status = f'필터 불일치 · 종료까지 {max(0, filter_wait - (now - connected_since)):.1f}초'
                                     elif filter_decision == 'skip' and now >= skip_retry_at and skip_attempts < 5:
                                         skip_attempts += 1
                                         skip_retry_at = now + 1.0
@@ -1177,8 +1197,10 @@ class App:
                                                             keyword_replied.add(key)
                                                             if rule.get('alarm'):
                                                                 self.sound_events.put('keyword_reply_alarm')
-                                                            if rule['reply']:
-                                                                keyword_queue.append((now + rule['delay'], rule['reply']))
+                                                            answers = [v.strip()[:60] for v in rule['reply'].split(',') if v.strip()]
+                                                            if answers:
+                                                                keyword_queue.append((now + varied_delay(rule['delay'], active_filter, 'reply'), random.choice(answers)))
+                                                                keyword_queue.sort(key=lambda item: item[0])
                                                         break
                                             if keyword_queue and pending is None and now >= keyword_queue[0][0]:
                                                 _, answer = keyword_queue[0]
@@ -1200,10 +1222,11 @@ class App:
                                             step = active_sequence[next_msg]
                                             sent_text = random.choice([t for t in [step['text'], *step.get('alternatives', [step.get('alternative', '')])] if t])
                                             if self.fill_message(page, sent_text):
-                                                pending = {'text': sent_text, 'due': now + typing_delay(sent_text),
+                                                actual_delay = varied_delay(typing_delay(sent_text), cfg, 'typing')
+                                                pending = {'text': sent_text, 'due': now + actual_delay,
                                                            'kind': 'greeting', 'session': session}
                                                 next_due = None
-                                                status = f'시작 인사 입력됨 · {typing_delay(sent_text):.1f}초 후 전송'
+                                                status = f'시작 인사 입력됨 · {actual_delay:.1f}초 후 전송'
                                             else:
                                                 next_due = None
                                                 greeting_cancelled = True
