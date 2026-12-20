@@ -1,5 +1,6 @@
 """Handsfriend manual chat helper with optional timed opening messages."""
 import json
+import random
 import re
 import ctypes
 from ctypes import wintypes
@@ -59,7 +60,7 @@ def parse_hotkey(value):
 TONES = {'짧은 삑': [(880, 100)], '두 번': [(660, 100), (880, 130)],
          '높은 음': [(1200, 160)], '낮은 음': [(480, 180)]}
 SOUND_DEFAULTS = {'hotkey_enabled': True, 'chat_enabled': True,
-                  'hotkey_tone': '짧은 삑', 'chat_tone': '두 번'}
+                  'hotkey_tone': '짧은 삑', 'chat_tone': '두 번', 'greeting_enabled': True, 'greeting_tone': '높은 음'}
 
 
 def load_sounds(path=None):
@@ -68,10 +69,10 @@ def load_sounds(path=None):
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
         if isinstance(data, dict):
-            for name in ('hotkey_enabled', 'chat_enabled'):
+            for name in ('hotkey_enabled', 'chat_enabled', 'greeting_enabled'):
                 if isinstance(data.get(name), bool):
                     cfg[name] = data[name]
-            for name in ('hotkey_tone', 'chat_tone'):
+            for name in ('hotkey_tone', 'chat_tone', 'greeting_tone'):
                 if data.get(name) in TONES:
                     cfg[name] = data[name]
     except (OSError, ValueError, TypeError):
@@ -260,6 +261,8 @@ class App:
         self.chat_sound = tk.BooleanVar(value=sounds['chat_enabled'])
         self.hotkey_tone = tk.StringVar(value=sounds['hotkey_tone'])
         self.chat_tone = tk.StringVar(value=sounds['chat_tone'])
+        self.greeting_sound = tk.BooleanVar(value=sounds['greeting_enabled'])
+        self.greeting_tone = tk.StringVar(value=sounds['greeting_tone'])
         self.sound_events = queue.Queue()
         self.sound_worker = SoundWorker() if os.name == 'nt' else None
         if self.sound_worker:
@@ -334,7 +337,7 @@ class App:
         ttk.Button(actions, text='설정 저장 / 적용', command=self.save_settings).pack(side='right')
         for m in config.get('messages', DEFAULTS['messages']):
             if isinstance(m, dict):
-                self.add_row(str(m.get('text', '')), m.get('delay', 3))
+                self.add_row(str(m.get('text', '')), m.get('delay', 3), str(m.get('alternative', '')))
         if not self.rows:
             self.add_row('', 3)
         quick = self.collapsible_section(self.content, '빠른 답장')
@@ -350,10 +353,11 @@ class App:
         for col, (label, enabled_var, tone_var) in enumerate((
             ('핫키 감지음', self.hotkey_sound, self.hotkey_tone),
             ('새 채팅 알림음', self.chat_sound, self.chat_tone),
+            ('시작 멘트 종료음', self.greeting_sound, self.greeting_tone),
         )):
             soundbar.columnconfigure(col, weight=1, uniform='sound')
             group = ttk.Frame(soundbar)
-            group.grid(row=0, column=col, sticky='ew', padx=2)
+            group.grid(row=col // 2, column=col % 2, sticky='ew', padx=2)
             ttk.Checkbutton(group, text=label, variable=enabled_var,
                             command=self.save_sounds).pack(side='left')
             tone_box = ttk.Combobox(group, textvariable=tone_var, values=list(TONES), width=10, state='readonly')
@@ -459,7 +463,8 @@ class App:
 
     def save_sounds(self):
         config = {'hotkey_enabled': self.hotkey_sound.get(), 'chat_enabled': self.chat_sound.get(),
-                  'hotkey_tone': self.hotkey_tone.get(), 'chat_tone': self.chat_tone.get()}
+                  'hotkey_tone': self.hotkey_tone.get(), 'chat_tone': self.chat_tone.get(),
+                   'greeting_enabled': self.greeting_sound.get(), 'greeting_tone': self.greeting_tone.get()}
         try:
             BASE.mkdir(parents=True, exist_ok=True)
             tmp = SOUNDS_FILE.with_suffix('.tmp')
@@ -584,7 +589,12 @@ class App:
             pass
         try:
             while True:
-                self.sound_events.get_nowait()
+                event = self.sound_events.get_nowait()
+                if event == 'greeting_end':
+                    self.last_event.set(f"{time.strftime('%H:%M:%S')} · 시작 멘트 종료")
+                    if self.greeting_sound.get():
+                        self.play_tone(self.greeting_tone.get())
+                    continue
                 self.last_event.set(f"{time.strftime('%H:%M:%S')} · 상대 메시지 감지")
                 if self.chat_sound.get():
                     self.play_tone(self.chat_tone.get())
@@ -592,7 +602,7 @@ class App:
             pass
         self.root.after(50, self.poll_hotkeys)
 
-    def add_row(self, text, delay):
+    def add_row(self, text, delay, alternative=''):
         if len(self.rows) >= 12:
             messagebox.showinfo('안내', '시작 메시지는 최대 12개까지 등록할 수 있습니다.')
             return
@@ -602,11 +612,14 @@ class App:
         label.pack(side='left')
         text_var = tk.StringVar(value=text)
         delay_var = tk.StringVar(value=str(delay))
+        alt_var = tk.StringVar(value=alternative)
         ttk.Entry(frame, textvariable=text_var).pack(side='left', fill='x', expand=True, padx=(0, 5))
+        ttk.Label(frame, text='또는').pack(side='left')
+        ttk.Entry(frame, textvariable=alt_var).pack(side='left', fill='x', expand=True, padx=5)
         ttk.Entry(frame, textvariable=delay_var, width=5).pack(side='left')
         ttk.Label(frame, text='초').pack(side='left', padx=(3, 6))
         ttk.Button(frame, text='삭제', width=5, command=lambda: self.remove_row(frame)).pack(side='left')
-        self.rows.append((frame, label, text_var, delay_var))
+        self.rows.append((frame, label, text_var, delay_var, alt_var))
 
     def remove_row(self, frame):
         if len(self.rows) <= 1:
@@ -623,13 +636,14 @@ class App:
             if not 0 <= reconnect <= 300:
                 raise ValueError()
             messages = []
-            for _, _, text_var, delay_var in self.rows:
+            for _, _, text_var, delay_var, alt_var in self.rows:
                 text = text_var.get().strip()
                 delay = float(delay_var.get())
                 if not 0 <= delay <= 300:
                     raise ValueError()
-                if text:
-                    messages.append({'text': text, 'delay': delay})
+                alternative = alt_var.get().strip()
+                if text or alternative:
+                    messages.append({'text': text or alternative, 'alternative': alternative if text else '', 'delay': delay})
             if self.greeting.get() and not messages:
                 raise ValueError()
             return {'reconnect_delay': reconnect, 'auto_greeting': self.greeting.get(),
@@ -725,6 +739,7 @@ class App:
         seen_inbound = 0
         incoming_tracker = IncomingTracker()
         active_sequence = []
+        greeting_notice = False
         active_stop_on_reply = True
         greeting_cancelled = False
         last_click = 0
@@ -808,6 +823,9 @@ class App:
                     except queue.Empty:
                         pass
                     if page.is_closed():
+                        if greeting_notice:
+                            self.sound_events.put('greeting_end')
+                            greeting_notice = False
                         self.ui('탭이 닫혔습니다. 다시 연결해 주세요.', ready=False, auto=False)
                         return
                     # Independently observe incoming messages in manual and automatic modes.
@@ -828,11 +846,17 @@ class App:
                         except Exception:
                             phase = 'unknown'
                     now = time.monotonic()
+                    if greeting_notice and (greeting_cancelled or not connected_for_sound or next_msg >= len(active_sequence)):
+                        self.sound_events.put('greeting_end')
+                        greeting_notice = False
                     try:
                         if pending:
                             connected_now = visible(page.get_by_text('상대와 연결됨', exact=False))
                             current = self.input_text(page)
                             if not connected_now or current != pending['text'] or pending['session'] != session:
+                                if pending['kind'] == 'greeting':
+                                    greeting_cancelled = True
+                                    next_due = None
                                 pending = None  # Never overwrite manual edits or send to a new partner.
                                 self.ui('예약 전송 취소됨 · 입력 변경 또는 연결 종료')
                             elif now >= pending['due']:
@@ -841,6 +865,9 @@ class App:
                                     self.ui('빠른 답장 전송 완료' if kind == 'preset' else '시작 인사 전송 완료')
                                     if kind == 'greeting':
                                         next_msg += 1
+                                        if next_msg >= len(active_sequence) and greeting_notice:
+                                            self.sound_events.put('greeting_end')
+                                            greeting_notice = False
                                         next_due = now + float(active_sequence[next_msg]['delay']) if next_msg < len(active_sequence) else None
                                 else:
                                     # Background tabs can reject Playwright's actionability checks.
@@ -941,6 +968,8 @@ class App:
                                             status = '프로필 확인 오류 · 자동 인사 및 종료 중단'
                                         elif filter_decision is None:
                                             status = '상대 프로필 확인 중'
+                                    if filter_decision == 'allow' and active_sequence and not greeting_cancelled and next_msg == 0 and next_due is not None:
+                                        greeting_notice = True
                                     if filter_decision == 'allow' and active_stop_on_reply and self.inbound_count(page) > seen_inbound:
                                         greeting_cancelled = True
                                         next_due = None
@@ -949,7 +978,8 @@ class App:
                                             pending = None
                                     if filter_decision == 'allow' and not greeting_cancelled and pending is None and next_due is not None and now >= next_due:
                                         if next_msg < len(active_sequence):
-                                            sent_text = active_sequence[next_msg]['text']
+                                            step = active_sequence[next_msg]
+                                            sent_text = random.choice([t for t in (step['text'], step.get('alternative', '')) if t])
                                             if self.fill_message(page, sent_text):
                                                 pending = {'text': sent_text, 'due': now + typing_delay(sent_text),
                                                            'kind': 'greeting', 'session': session}
