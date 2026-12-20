@@ -1078,6 +1078,7 @@ class App:
                                         filter_decision = None if active_filter.get('filter_enabled') else 'allow'
                                         filter_deadline = now + 5.0
                                         keyword_seen = set()
+                                        keyword_replied = set()
                                         keyword_queue = []
                                         keyword_skip = False
                                         skip_attempts = 0
@@ -1145,8 +1146,11 @@ class App:
                                                 if ident in keyword_seen: continue
                                                 keyword_seen.add(ident)
                                                 for rule in active_filter.get('keyword_replies', []):
-                                                    if rule['keyword'].casefold() in body.casefold():
-                                                        keyword_queue.append((now + rule['delay'], rule['reply']))
+                                                    key = rule['keyword'].strip().casefold()
+                                                    if key and key in body.casefold():
+                                                        if key not in keyword_replied:
+                                                            keyword_replied.add(key)
+                                                            keyword_queue.append((now + rule['delay'], rule['reply']))
                                                         break
                                             if keyword_queue and pending is None and now >= keyword_queue[0][0]:
                                                 _, answer = keyword_queue[0]
