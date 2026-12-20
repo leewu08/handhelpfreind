@@ -352,6 +352,11 @@ class App:
         self.hotkey_worker = None
         self.hotkey_status = tk.StringVar(value='핫키 준비 중')
 
+        self.layout_state = load_layout()
+        try:
+            install_game_wavs()
+        except OSError:
+            pass
         sounds = load_sounds()
         self.hotkey_sound = tk.BooleanVar(value=sounds['hotkey_enabled'])
         self.chat_sound = tk.BooleanVar(value=sounds['chat_enabled'])
@@ -535,11 +540,6 @@ class App:
         header.pack(fill='x')
         ttk.Button(header, text='저장 / 적용', command=self.save_presets).pack(side='right')
         ttk.Button(header, text='+ 답장 추가', command=self.add_preset).pack(side='right', padx=3)
-        self.layout_state = load_layout()
-        try:
-            install_game_wavs()
-        except OSError:
-            pass
         self.reply_compact = False
         self.reply_width_button = ttk.Button(quick, text='◀ 폭 축소', command=self.toggle_reply_width)
         self.reply_width_button.pack(anchor='e')
