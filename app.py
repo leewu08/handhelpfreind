@@ -233,7 +233,7 @@ class App:
         self.root.title('Handsfriend 연결 도우미 v0.9.6')
         self.root.geometry(f'{min(1120, root.winfo_screenwidth()-40)}x{min(790, root.winfo_screenheight()-100)}')
         self.root.resizable(True, True)
-        self.root.minsize(min(900, root.winfo_screenwidth()-40), 250)
+        self.root.minsize(min(400, root.winfo_screenwidth()-40), 250)
         self.commands = queue.Queue()
         self.thread = None
         self.closed = False
@@ -526,7 +526,7 @@ class App:
         if self.reply_compact:
             self.reply_full_width = self.root.winfo_width()
         width = min(620 if self.reply_compact else getattr(self, 'reply_full_width', 1120), self.root.winfo_screenwidth()-40)
-        self.root.minsize(min(480 if self.reply_compact else 900, self.root.winfo_screenwidth()-40), 250)
+        self.root.minsize(min(400, self.root.winfo_screenwidth()-40), 250)
         self.root.geometry(f'{width}x{self.root.winfo_height()}')
         self.layout_replies()
         for holder in (self.exit_frame, self.keyword_frame):
