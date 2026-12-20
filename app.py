@@ -782,8 +782,9 @@ class App:
         for idx, row in enumerate(self.preset_rows, 1):
             text = row['text'].get().strip()
             key = row['hotkey'].get()
-            if len(text) > 60:
-                raise ValueError(f'{idx}번 문구는 60자 이하여야 합니다.')
+            candidates = [v.strip() for v in text.split(',') if v.strip()]
+            if any(len(v) > 60 for v in candidates):
+                raise ValueError(f'{idx}번 답장 후보는 각각 60자 이하여야 합니다.')
             if key not in HOTKEY_OPTIONS:
                 raise ValueError(f'{idx}번 핫키를 확인하세요.')
             if text and key != '없음':
@@ -837,10 +838,11 @@ class App:
         if not self.ready:
             self.status.set('먼저 Chrome을 연결해 주세요.')
             return
-        text = text.strip()
-        if not text or len(text) > 60:
-            self.status.set('빠른 답장 문구는 1~60자여야 합니다.')
+        candidates = [v.strip() for v in text.split(',') if v.strip()]
+        if not candidates or any(len(v) > 60 for v in candidates):
+            self.status.set('빠른 답장 후보는 각각 1~60자여야 합니다.')
             return
+        text = random.choice(candidates)
         self.commands.put(('preset', text))
         self.status.set('빠른 답장 요청 · 입력창 확인 중')
 
